@@ -84,6 +84,19 @@ export function rankCandidates(seeds, candidates, opts = {}) {
     maxPerArtist = 2,
     sameArtistPenalty = 0.15,
     matchLanguageMix = true,
+    /* Blend of centroid similarity and nearest-seed similarity.
+     *
+     * 0 is BUILD_BRIEF's prescription: rank purely against the centroid. It
+     * works, but on a large diverse playlist the centroid is a bland average
+     * — 119 seeds average out to "generic pop" and everything pop-shaped sits
+     * equidistant, so the top 25 span barely 0.015 of similarity and ordering
+     * turns on hundredths.
+     *
+     * Weighting the nearest individual seed sharpens that: a track that is
+     * very close to ONE song you have is a better recommendation than one
+     * mildly close to the mean of everything you have. Default stays at the
+     * brief's behaviour; callers opt in. */
+    nearestWeight = 0,
   } = opts;
 
   const seedVectors = seeds.map((s) => s.vector).filter(Boolean);
@@ -126,12 +139,17 @@ export function rankCandidates(seeds, candidates, opts = {}) {
       /* The anti-artist-loyalty rule. Subtracted, never added: an artist
        * already in the playlist gets no credit for being familiar. */
       const isSameArtist = seedArtists.has(normaliseArtist(cand.artist));
-      const score = sim - (isSameArtist ? sameArtistPenalty : 0);
+      const blended =
+        nearestWeight > 0
+          ? sim * (1 - nearestWeight) + Math.max(0, nearestSim) * nearestWeight
+          : sim;
+      const score = blended - (isSameArtist ? sameArtistPenalty : 0);
 
       return {
         ...cand,
         score,
         similarity: sim,
+        blendedSimilarity: blended,
         nearestSeed: nearest ? { artist: nearest.artist, track: nearest.track } : null,
         nearestSimilarity: nearestSim,
         sameArtist: isSameArtist,

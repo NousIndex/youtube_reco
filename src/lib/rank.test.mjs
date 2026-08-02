@@ -141,3 +141,25 @@ test("budgetedTruncate leaves short text alone", () => {
   assert.equal(budgetedTruncate("short", 100), "short");
   assert.equal(budgetedTruncate("", 100), "");
 });
+
+test("nearestWeight sharpens toward a single close seed", () => {
+  // Two seeds pointing in different directions; the centroid sits between.
+  const seeds = [seed("S1", "a", v(1, 0), "en"), seed("S2", "b", v(0, 1), "en")];
+  // A: sits exactly on the centroid, close to neither seed.
+  // B: sits exactly on seed S1.
+  const cands = [seed("A", "average-ish", v(1, 1), "en"), seed("B", "twin of S1", v(1, 0), "en")];
+
+  const pure = rankCandidates(seeds, cands, { limit: 2, nearestWeight: 0 });
+  assert.equal(pure.results[0].track, "average-ish", "centroid-only prefers the average point");
+
+  const blended = rankCandidates(seeds, cands, { limit: 2, nearestWeight: 0.7 });
+  assert.equal(blended.results[0].track, "twin of S1", "blending prefers the track close to a real seed");
+});
+
+test("nearestWeight defaults to the brief's centroid-only behaviour", () => {
+  const seeds = [seed("S1", "a", v(1, 0), "en"), seed("S2", "b", v(0, 1), "en")];
+  const cands = [seed("A", "average-ish", v(1, 1), "en"), seed("B", "twin", v(1, 0), "en")];
+  const dflt = rankCandidates(seeds, cands, { limit: 2 });
+  const explicit = rankCandidates(seeds, cands, { limit: 2, nearestWeight: 0 });
+  assert.deepEqual(dflt.results.map((r) => r.track), explicit.results.map((r) => r.track));
+});
