@@ -329,7 +329,7 @@ which settled the provider; the model choice within Gemini still mattered.
 | **gemini-embedding-001** | 2,048 | 0.15 | yes | text only, 100+ languages |
 | gemini-embedding-2 | 8,192 | 0.20 | **no** | multimodal, prompt instructions instead |
 
-Picked 001 for . Every comparison in this app is
+Picked 001 for `taskType: SEMANTIC_SIMILARITY`. Every comparison in this app is
 document-to-document — does this track feel like that track — never
 query-to-document. Retrieval-tuned embeddings optimise an asymmetry we do not
 have, and 001 is the only one that lets us say so. The 8,192-token window on
@@ -337,9 +337,9 @@ gemini-embedding-2 buys nothing here: a song's mood is established well inside
 2,000 tokens.
 
 Dimension is 1536 via Matryoshka. **Gemini only L2-normalises the full 3072
-output** — anything truncated returns unnormalised, so  and
- must normalise themselves. They do, and the tests cover it. Do
-not optimise that away by assuming unit vectors.
+output** — anything truncated returns unnormalised, so `cosine()` and
+`centroid()` must normalise themselves. They do, and the tests cover it. Do
+not "optimise" that away by assuming unit vectors.
 
 ## Truncate lyrics by tokens, never by characters
 
@@ -352,6 +352,6 @@ about 0.25. The original 1,800-character cap was ~450 tokens of English but
 CJK documents blew straight through it. A character limit would have failed
 exactly the tracks this project most needs to get right.
 
- weights by script and  binary-searches
+`estimateTokens()` weights by script and `budgetedTruncate()` binary-searches
 the fitting length, because the ratio varies *within* one mixed-script
 document. Both are tested against equal-length CJK and Latin strings.
