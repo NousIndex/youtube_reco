@@ -221,6 +221,80 @@ strongest.
 `similar_tracks`. The failure mode is a syntax error pointing at the *next*
 line, which reads as a malformed table definition rather than a keyword clash.
 
+## Last.fm has no tags for CJK tracks — the biggest open risk
+
+**Verified 2026-08-02 against the raw API, with all local filtering removed.**
+
+| track | listeners | tags | getSimilar |
+|---|---|---|---|
+| Zhou Shen — Rubia | 28,136 | **0** | works |
+| YOASOBI — Idol | 61,818 | **0** | works |
+| Jay Chou — 青花瓷 | 15,443 | **0** | works |
+| IU — Through the Night | 187,963 | **0** | works |
+| 米津玄師 — Lemon | 20,088 | **0** | works |
+| Bruno Mars — Talking to the Moon | 1,562,444 | 7 | works |
+
+These are not obscure tracks. Last.fm's crowd tagging is simply Western-centric,
+and `track.getTopTags` returns an empty array for CJK repertoire regardless of
+popularity.
+
+Consequences, which BUILD_BRIEF did not anticipate:
+
+1. CJK seeds contribute **nothing** to the tag profile.
+2. The `tag.getTopTracks` path — the one the brief identifies as the whole
+   product thesis, the path that finds vibe-mates without an artist graph —
+   produces **no CJK candidates at all**.
+3. A wholly Japanese or Mandarin playlist therefore degrades to
+   `track.getSimilar` only, which is pure co-listening: exactly the
+   artist-graph approach the brief says is the wrong product.
+4. The embedding document for a CJK track is lyrics alone, with no tag prefix.
+
+`track.getSimilar` does work for CJK, so the pipeline does not fail outright —
+it loses its distinguishing half. This is unresolved and needs a decision
+before CJK playlists are worth supporting properly.
+
+## LRCLIB serves English translations, not original lyrics
+
+Separate from the tag gap, and it compounds it:
+
+```
+Zhou Shen — Rubia        -> "Life blooms like a flower"
+YOASOBI — Idol           -> "Couldn't beat her smile; it stirred up a..."
+Tanya Chua — Nightglow   -> "The way I go through with red roses burn"
+```
+
+Searching returns 15, 20 and 9 results respectively, and **not one** contains
+original script. So language cannot be detected from the lyric body either for
+these tracks — it reports English, confidently and wrongly.
+
+Titles cannot be trusted (romanised by "- Topic" channels), tags are empty, and
+lyrics are translated. There is currently **no reliable language signal for CJK
+tracks** in the sources we use. MusicBrainz work/release language is the
+obvious candidate, at 1 req/sec.
+
+Note the silver lining for ranking specifically: a faithful English translation
+embeds close to the original's meaning, so translated lyrics are not useless
+for vibe matching — they may even help a monolingual embedding model. The
+damage is to language *identification*, which is what "mix in, mix out"
+depends on.
+
+## LRCLIB needs a search fallback, not just /api/get
+
+`/api/get` demands an exact artist match. "Zhou Shen" / "Rubia" 404s even
+though the track exists under "Zhou Shen, HOYO-MiX". Collaborative credits are
+routine for CJK and soundtrack releases, so exact-get alone silently loses
+them. Lookup is get-then-search, with the search results scored so a wrong song
+is rejected rather than accepted for being the only result.
+
+## Lyric misses are cached as rows
+
+A missing lyric writes a row with `plain = NULL` and `source = 'miss'`. The
+row's existence is what stops a dead lookup repeating on every future run.
+A miss must never drop the track: roughly a third of tracks have no LRCLIB
+entry in general, and discarding them would bias toward well-catalogued
+Western pop — the same popularity bias Phase 3 had to be rescued from. Tracks
+without lyrics fall back to their tags alone.
+
 ## Reference playlist is a weak parser test
 
 `PLQiaJ70PWHaVUctPs0_1CGuK_6gCwMiUs` is 98% `- Topic` channels, where the
