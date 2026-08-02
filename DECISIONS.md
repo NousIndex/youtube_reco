@@ -318,3 +318,34 @@ exercise the messy path BUILD_BRIEF was written against.
 The brief's ">90% correct pairs" gate is therefore nearly free here and proves
 little on its own. A second, music-video-heavy playlist is needed before the
 parser can honestly be called validated.
+
+## Embedding model: voyage-4-large
+
+**Verified live 2026-08-02**, not taken from BUILD_BRIEF's list.
+
+| model | $/M tokens | free tier | multilingual |
+|---|---|---|---|
+| voyage-4-lite | $0.02 | 200M | yes |
+| voyage-4 | $0.06 | 200M | yes |
+| **voyage-4-large** | $0.12 | **200M** | "best ... multilingual retrieval quality" |
+| Cohere embed-v4 | $0.12 | trial only | 100+ languages, strongest cross-lingual |
+
+The corpus is ~2,600 tracks at roughly 800 tokens per document — CJK runs
+hotter because characters map close to 1:1 to tokens. That is ~2M tokens,
+about 1% of the free tier, so the large model costs nothing and there is no
+reason to take the lite one. Vercel Hobby forbids commercialisation, so "free"
+is a hard requirement rather than a preference.
+
+Cohere's distinguishing strength is *cross-lingual* retrieval — querying
+Japanese content with an English query. "Mix in, mix out" means we never do
+that: recommendations stay within a language, so what matters is within-language
+quality, where both are strong. Cohere also has no comparable free tier.
+
+Caveat recorded honestly: the "voyage-4-large beats Cohere Embed v4 by 8.20%"
+figure is Voyage's own benchmark. Treated as directional. The free tier is the
+actual decider and that is a fact, not a claim.
+
+Model and dimension are part of the embedding cache key. Vectors from different
+models are not comparable, and cosine similarity across two spaces returns a
+plausible number with a meaningless ranking — the sort of failure that looks
+like bad recommendations rather than a bug.

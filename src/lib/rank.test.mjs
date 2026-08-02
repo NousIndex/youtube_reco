@@ -1,0 +1,106 @@
+/** Ranking maths and the three product rules. No network. */
+import test from "node:test";
+import assert from "node:assert/strict";
+import { cosine, centroid, rankCandidates } from "./rank.js";
+
+const v = (...xs) => xs;
+
+test("cosine: identical vectors are 1", () => {
+  assert.ok(Math.abs(cosine(v(1, 0, 0), v(1, 0, 0)) - 1) < 1e-9);
+});
+test("cosine: orthogonal vectors are 0", () => {
+  assert.equal(cosine(v(1, 0), v(0, 1)), 0);
+});
+test("cosine: scale-invariant", () => {
+  assert.ok(Math.abs(cosine(v(1, 2), v(2, 4)) - 1) < 1e-9);
+});
+test("cosine: mismatched or empty is 0, not NaN", () => {
+  assert.equal(cosine(v(1, 2), v(1)), 0);
+  assert.equal(cosine(null, v(1)), 0);
+  assert.equal(cosine(v(0, 0), v(1, 1)), 0);
+});
+
+test("centroid averages then normalises", () => {
+  const c = centroid([v(1, 0), v(0, 1)]);
+  assert.ok(Math.abs(c[0] - c[1]) < 1e-9);
+  assert.ok(Math.abs(Math.hypot(...c) - 1) < 1e-9);
+});
+test("centroid ignores missing vectors", () => {
+  assert.deepEqual(centroid([null, v(1, 0), undefined]), [1, 0]);
+});
+test("centroid of nothing is null, not a crash", () => {
+  assert.equal(centroid([]), null);
+  assert.equal(centroid([null]), null);
+});
+
+const seed = (artist, track, vector, language = "en", tags = []) => ({
+  artist, track, vector, language, tags,
+});
+
+test("same artist is penalised, never boosted", () => {
+  const seeds = [seed("A", "s1", v(1, 0)), seed("B", "s2", v(1, 0))];
+  const cands = [
+    seed("A", "by same artist", v(1, 0)),   // identical vector
+    seed("Z", "by new artist", v(1, 0)),    // identical vector
+  ];
+  const { results } = rankCandidates(seeds, cands, { limit: 2 });
+  assert.equal(results[0].artist, "Z", "new artist must outrank identical same-artist track");
+  assert.ok(results[1].sameArtist);
+  assert.ok(results[1].score < results[0].score);
+});
+
+test("caps tracks per artist", () => {
+  const seeds = [seed("S", "s", v(1, 0))];
+  const cands = ["a", "b", "c", "d"].map((n) => seed("Prolific", n, v(1, 0)));
+  const { results } = rankCandidates(seeds, cands, { limit: 10, maxPerArtist: 2 });
+  assert.equal(results.length, 2);
+});
+
+test("all-English seeds return English only", () => {
+  const seeds = [seed("S1", "a", v(1, 0), "en"), seed("S2", "b", v(1, 0), "en")];
+  const cands = [
+    seed("X", "eng", v(1, 0), "en"),
+    seed("Y", "jpn", v(1, 0), "ja"),
+    seed("Z", "zho", v(1, 0), "zh"),
+  ];
+  const { results } = rankCandidates(seeds, cands, { limit: 1 });
+  assert.equal(results.length, 1);
+  assert.equal(results[0].language, "en");
+});
+
+test("mixed seeds produce a mixed list", () => {
+  const seeds = [
+    ...Array.from({ length: 5 }, (_, i) => seed("E" + i, "e" + i, v(1, 0), "en")),
+    ...Array.from({ length: 5 }, (_, i) => seed("J" + i, "j" + i, v(1, 0), "ja")),
+  ];
+  const cands = [
+    ...Array.from({ length: 10 }, (_, i) => seed("CE" + i, "ce" + i, v(1, 0), "en")),
+    ...Array.from({ length: 10 }, (_, i) => seed("CJ" + i, "cj" + i, v(1, 0), "ja")),
+  ];
+  const { results } = rankCandidates(seeds, cands, { limit: 10 });
+  const langs = results.map((r) => r.language);
+  assert.ok(langs.includes("ja"), "a half-Japanese playlist must return Japanese tracks");
+  assert.ok(langs.includes("en"));
+});
+
+test("candidates without vectors are dropped, not ranked as zero", () => {
+  const seeds = [seed("S", "s", v(1, 0))];
+  const cands = [seed("A", "no vector", null), seed("B", "ok", v(1, 0))];
+  const { results } = rankCandidates(seeds, cands, { limit: 5 });
+  assert.equal(results.length, 1);
+  assert.equal(results[0].track, "ok");
+});
+
+test("no usable seed embeddings degrades instead of throwing", () => {
+  const r = rankCandidates([seed("S", "s", null)], [seed("A", "a", v(1, 0))]);
+  assert.equal(r.centroidOk, false);
+  assert.deepEqual(r.results, []);
+});
+
+test("matchedOn surfaces shared tags and the nearest seed", () => {
+  const seeds = [seed("S", "Blue Song", v(1, 0), "en", ["dreamy", "shoegaze"])];
+  const cands = [seed("C", "c", v(1, 0), "en", ["dreamy", "unrelated"])];
+  const { results } = rankCandidates(seeds, cands, { limit: 1 });
+  assert.ok(results[0].matchedOn.includes("dreamy"));
+  assert.ok(results[0].matchedOn.some((m) => m.includes("Blue Song")));
+});
