@@ -249,34 +249,48 @@ Consequences, which BUILD_BRIEF did not anticipate:
    artist-graph approach the brief says is the wrong product.
 4. The embedding document for a CJK track is lyrics alone, with no tag prefix.
 
-`track.getSimilar` does work for CJK, so the pipeline does not fail outright —
-it loses its distinguishing half. This is unresolved and needs a decision
-before CJK playlists are worth supporting properly.
+Measured at scale on real playlists (30 sampled seeds each), the tag gap is
+confirmed but the rest of the pipeline holds up better than first feared:
 
-## LRCLIB serves English translations, not original lyrics
+| signal | Japanese | Mandarin | English ref |
+|---|---|---|---|
+| canonicalised | 98% | 95% | 100% |
+| Last.fm tags | 2/30 | **0/30** | ~all |
+| `track.getSimilar` | 18/30 | 16/30 | high |
+| LRCLIB lyrics | 24/30 | 26/30 | 98% |
 
-Separate from the tag gap, and it compounds it:
+So the damage is narrower than "CJK does not work". Ranking is driven by the
+lyric embedding, and lyrics are available for ~85% of CJK tracks — that part is
+healthy. What degrades is candidate *generation*: with no tags, CJK playlists
+lean on `track.getSimilar`, which fires for only ~55% of seeds. The pool will
+be smaller and more artist-graph-shaped than for an English playlist.
 
-```
-Zhou Shen — Rubia        -> "Life blooms like a flower"
-YOASOBI — Idol           -> "Couldn't beat her smile; it stirred up a..."
-Tanya Chua — Nightglow   -> "The way I go through with red roses burn"
-```
+Not yet resolved. The honest options are to accept a thinner CJK pool, or to
+add a non-Last.fm source for CJK candidates.
 
-Searching returns 15, 20 and 9 results respectively, and **not one** contains
-original script. So language cannot be detected from the lyric body either for
-these tracks — it reports English, confidently and wrongly.
+## LRCLIB and CJK: corrected after measuring
 
-Titles cannot be trusted (romanised by "- Topic" channels), tags are empty, and
-lyrics are translated. There is currently **no reliable language signal for CJK
-tracks** in the sources we use. MusicBrainz work/release language is the
-obvious candidate, at 1 req/sec.
+An earlier version of this file claimed LRCLIB serves English translations
+rather than original lyrics for CJK tracks. **That was wrong**, and it was
+wrong because it generalised from three hand-picked tracks — Rubia, Idol and
+Nightglow — which happen to have English translations.
 
-Note the silver lining for ranking specifically: a faithful English translation
-embeds close to the original's meaning, so translated lyrics are not useless
-for vibe matching — they may even help a monolingual embedding model. The
-damage is to language *identification*, which is what "mix in, mix out"
-depends on.
+Measured against real playlists (121 Japanese, 363 Mandarin, 30 sampled seeds
+each):
+
+| signal | Japanese | Mandarin |
+|---|---|---|
+| LRCLIB lyrics found | 24/30 (80%) | 26/30 (87%) |
+| language detected correctly | 21 `ja`, 3 `latin`, 6 null | 25 `zh`, 1 `latin`, 4 null |
+
+Original script dominates. Language detection from lyrics works for CJK, and
+"mix in, mix out" is implementable without MusicBrainz. Some tracks do return
+translations, which is why a few land as `latin` — those are excluded from the
+language profile rather than guessed at.
+
+Lesson worth keeping: three samples is not evidence. The tag gap above was
+confirmed at scale before being believed; this claim was not, and it survived
+into a commit message.
 
 ## LRCLIB needs a search fallback, not just /api/get
 
