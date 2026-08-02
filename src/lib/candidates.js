@@ -41,6 +41,12 @@ export function dedupKey(artist, track) {
  * Cached Last.fm reads
  * ------------------------------------------------------------------ */
 
+/** Cached tag lookup, exported so enrichment can tag candidates too — the
+ * embedding document is lyrics PLUS tags for every track, not just seeds. */
+export async function getTags(seed) {
+  return getTagsCached(seed);
+}
+
 async function getTagsCached(seed) {
   const key = trackKey(seed.artist, seed.track);
   const { rows } = await sql`
