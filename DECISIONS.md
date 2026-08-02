@@ -355,3 +355,42 @@ exactly the tracks this project most needs to get right.
 `estimateTokens()` weights by script and `budgetedTruncate()` binary-searches
 the fitting length, because the ratio varies *within* one mixed-script
 document. Both are tested against equal-length CJK and Latin strings.
+
+## Phase 6: search budget is a hard floor, not a soft limit
+
+`search.list` costs 100 units against 10,000/day shared by the WHOLE SITE —
+about 100 searches per day exist in total, for every user combined. One
+unthrottled 25-result page would eat a quarter of that.
+
+Three separate guards, because any one alone fails:
+
+- **Shared cache first.** The primary mechanism, not an optimisation. The first
+  user to resolve a track spares everyone else.
+- **Per-run ceiling** (8). Stops a single cold page costing 2,500 units.
+- **Daily reserve** (500). Ingesting a 500-track playlist costs ~10 units and
+  must always be possible, so recommendations stop searching well before the
+  tank is empty.
+
+Running out degrades to a `youtube.com/results?search_query=` link, which costs
+nothing and still works. It never fails the request.
+
+**A lookup skipped for lack of quota is never cached.** That is not an answer
+about the track, it is an answer about today, and writing it would permanently
+blacklist the track for every future user. Only searches that actually ran get
+a row — including genuine "found nothing" misses, which are real answers worth
+the 100 units never being spent again.
+
+## Known gap: this is still a request, not a job
+
+BUILD_BRIEF is explicit that a playlist run "must be a **job**, not a request".
+It is not yet. `/api/recommend` runs the whole pipeline inline.
+
+That works for warm caches — a repeat playlist returns in ~6 seconds, measured
+— but a cold run takes 300-560s (316s for 593 tracks, 563s for 121) against
+Vercel's 300s ceiling, so a first-ever playlist WILL time out.
+
+Recorded rather than hidden: the route reports a clear error instead of a
+mysterious timeout, and the fix is the architecture the brief already
+specifies — kick off, write progress rows, stream status, render as results
+land. Every stage is already cached in Postgres, which is most of what a job
+needs; what is missing is the job table, the worker and the polling endpoint.

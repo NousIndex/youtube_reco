@@ -9,20 +9,9 @@
  *   node --env-file=.env.local scripts/peek-playlist.mjs <playlist-url-or-id> [--json]
  */
 import { fetchPlaylistItems, getQuotaUsed } from "../src/lib/youtube-server.js";
+import { parsePlaylistId } from "../src/lib/playlist-url.js";
 
-/** Accepts a full URL or a bare playlist id. */
-export function parsePlaylistId(input) {
-  if (!input) return null;
-  if (/^PL[A-Za-z0-9_-]{10,}$/.test(input) || /^[A-Za-z0-9_-]{13,}$/.test(input)) {
-    if (!input.includes("/") && !input.includes("?")) return input;
-  }
-  try {
-    const url = new URL(input);
-    return url.searchParams.get("list");
-  } catch {
-    return null;
-  }
-}
+export { parsePlaylistId } from "../src/lib/playlist-url.js";
 
 const input = process.argv[2];
 const asJson = process.argv.includes("--json");

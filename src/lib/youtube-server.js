@@ -73,7 +73,7 @@ export class QuotaExhausted extends Error {
  * records the spend. Deliberately records before the request rather
  * than after — a failed call still costs you quota.
  */
-async function call(method, path, params) {
+export async function call(method, path, params) {
   const used = await getQuotaUsed();
   if (used + COST[method] > DAILY_LIMIT) throw new QuotaExhausted(used);
 
