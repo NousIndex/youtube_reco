@@ -319,33 +319,39 @@ The brief's ">90% correct pairs" gate is therefore nearly free here and proves
 little on its own. A second, music-video-heavy playlist is needed before the
 parser can honestly be called validated.
 
-## Embedding model: voyage-4-large
+## Embedding model: gemini-embedding-001
 
-**Verified live 2026-08-02**, not taken from BUILD_BRIEF's list.
+**Verified live 2026-08-03.** The user has a Gemini key and no Voyage account,
+which settled the provider; the model choice within Gemini still mattered.
 
-| model | $/M tokens | free tier | multilingual |
-|---|---|---|---|
-| voyage-4-lite | $0.02 | 200M | yes |
-| voyage-4 | $0.06 | 200M | yes |
-| **voyage-4-large** | $0.12 | **200M** | "best ... multilingual retrieval quality" |
-| Cohere embed-v4 | $0.12 | trial only | 100+ languages, strongest cross-lingual |
+| model | tokens in | $/MTok | taskType | notes |
+|---|---|---|---|---|
+| **gemini-embedding-001** | 2,048 | 0.15 | yes | text only, 100+ languages |
+| gemini-embedding-2 | 8,192 | 0.20 | **no** | multimodal, prompt instructions instead |
 
-The corpus is ~2,600 tracks at roughly 800 tokens per document — CJK runs
-hotter because characters map close to 1:1 to tokens. That is ~2M tokens,
-about 1% of the free tier, so the large model costs nothing and there is no
-reason to take the lite one. Vercel Hobby forbids commercialisation, so "free"
-is a hard requirement rather than a preference.
+Picked 001 for . Every comparison in this app is
+document-to-document — does this track feel like that track — never
+query-to-document. Retrieval-tuned embeddings optimise an asymmetry we do not
+have, and 001 is the only one that lets us say so. The 8,192-token window on
+gemini-embedding-2 buys nothing here: a song's mood is established well inside
+2,000 tokens.
 
-Cohere's distinguishing strength is *cross-lingual* retrieval — querying
-Japanese content with an English query. "Mix in, mix out" means we never do
-that: recommendations stay within a language, so what matters is within-language
-quality, where both are strong. Cohere also has no comparable free tier.
+Dimension is 1536 via Matryoshka. **Gemini only L2-normalises the full 3072
+output** — anything truncated returns unnormalised, so  and
+ must normalise themselves. They do, and the tests cover it. Do
+not optimise that away by assuming unit vectors.
 
-Caveat recorded honestly: the "voyage-4-large beats Cohere Embed v4 by 8.20%"
-figure is Voyage's own benchmark. Treated as directional. The free tier is the
-actual decider and that is a fact, not a claim.
+## Truncate lyrics by tokens, never by characters
 
-Model and dimension are part of the embedding cache key. Vectors from different
-models are not comparable, and cosine similarity across two spaces returns a
-plausible number with a meaningless ranking — the sort of failure that looks
-like bad recommendations rather than a bug.
+The 2,048-token limit interacts badly with a character-based truncation,
+and in the direction that hurts most.
+
+Tokens per character are wildly script-dependent: CJK runs about 1.0, Latin
+about 0.25. The original 1,800-character cap was ~450 tokens of English but
+~1,900 of Japanese — so English documents sat at a quarter of the limit while
+CJK documents blew straight through it. A character limit would have failed
+exactly the tracks this project most needs to get right.
+
+ weights by script and  binary-searches
+the fitting length, because the ratio varies *within* one mixed-script
+document. Both are tested against equal-length CJK and Latin strings.

@@ -14,6 +14,7 @@ import { sql } from "./db.js";
 import { fetchLyrics } from "./lrclib.js";
 import { detectLanguage } from "./language.js";
 import { trackKey } from "./candidates.js";
+import { budgetedTruncate } from "./embeddings.js";
 
 /**
  * Enrich a list of { artist, track, mbid } in place-ish, returning new objects.
@@ -100,11 +101,18 @@ export async function enrichAll(tracks, { onProgress } = {}) {
  * are the entire document, so it still lands somewhere meaningful in the
  * vector space instead of being empty or dropped.
  *
- * Lyrics are truncated: embedding cost scales with tokens and the opening of a
- * song carries its mood. A full 4,000-character rap lyric would otherwise cost
- * several times what a short ballad does while adding little.
+ * Lyrics are truncated by TOKEN budget, not character count. The distinction
+ * is not pedantic: CJK is roughly one token per character against ~0.25 for
+ * English, so a character limit that comfortably fits an English lyric sends a
+ * Japanese one several times over the model's input limit. Truncating on
+ * characters would have failed exactly the tracks this project most needs to
+ * get right.
+ *
+ * Final enforcement lives in embeddings.js, which knows the model's real
+ * limit; this is the shaping pass that keeps the lyric body from crowding out
+ * the tags.
  */
-export function buildDocument(track, { maxLyricChars = 1800 } = {}) {
+export function buildDocument(track, { lyricTokenBudget = 1200 } = {}) {
   const tags = (track.tags ?? []).map((t) => (typeof t === "string" ? t : t.name));
   const parts = [];
 
@@ -113,7 +121,8 @@ export function buildDocument(track, { maxLyricChars = 1800 } = {}) {
   if (track.instrumental) {
     parts.push("instrumental, no vocals");
   } else if (track.lyrics) {
-    parts.push(track.lyrics.replace(/\[[^\]]*\]/g, " ").replace(/\s+/g, " ").trim().slice(0, maxLyricChars));
+    const body = track.lyrics.replace(/\[[^\]]*\]/g, " ").replace(/\s+/g, " ").trim();
+    parts.push(budgetedTruncate(body, lyricTokenBudget));
   }
 
   return parts.join("\n\n").trim();

@@ -104,3 +104,40 @@ test("matchedOn surfaces shared tags and the nearest seed", () => {
   assert.ok(results[0].matchedOn.includes("dreamy"));
   assert.ok(results[0].matchedOn.some((m) => m.includes("Blue Song")));
 });
+
+/* ---------------------------------------------------------------- *
+ * Token budgeting. CJK is ~1 token/char, Latin ~0.25 — a character
+ * limit that fits an English lyric sends a Japanese one far over the
+ * model's 2,048-token input limit.
+ * ---------------------------------------------------------------- */
+import { estimateTokens, budgetedTruncate } from "./embeddings.js";
+
+test("CJK is estimated far heavier PER CHARACTER than Latin", () => {
+  const cjk = "夜空に浮かぶ月の光が".repeat(10);
+  const latin = "the quiet light of the moon above".repeat(10);
+  const cjkRate = estimateTokens(cjk) / cjk.length;
+  const latinRate = estimateTokens(latin) / latin.length;
+  assert.ok(cjkRate > latinRate * 3,
+    `per-char: cjk=${cjkRate.toFixed(2)} latin=${latinRate.toFixed(2)}`);
+});
+
+test("equal-length strings: CJK costs far more tokens than Latin", () => {
+  const n = 400;
+  const cjk = "夜空に浮かぶ月".repeat(100).slice(0, n);
+  const latin = "the quiet light of the moon ".repeat(100).slice(0, n);
+  assert.ok(estimateTokens(cjk) > estimateTokens(latin) * 3,
+    `cjk=${estimateTokens(cjk)} latin=${estimateTokens(latin)} at ${n} chars each`);
+});
+
+test("budgetedTruncate respects the budget for both scripts", () => {
+  for (const text of ["夜空に浮かぶ月の光が静かに".repeat(300), "the quiet light of the moon ".repeat(300)]) {
+    const out = budgetedTruncate(text, 200);
+    assert.ok(estimateTokens(out) <= 200, `got ${estimateTokens(out)} tokens`);
+    assert.ok(out.length > 0);
+  }
+});
+
+test("budgetedTruncate leaves short text alone", () => {
+  assert.equal(budgetedTruncate("short", 100), "short");
+  assert.equal(budgetedTruncate("", 100), "");
+});
