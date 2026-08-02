@@ -26,6 +26,8 @@ export function parsePlaylistId(input) {
 
 const input = process.argv[2];
 const asJson = process.argv.includes("--json");
+const maxArg = process.argv.find((a) => a.startsWith("--max="));
+const max = maxArg ? Number(maxArg.slice(6)) : 5000;
 const playlistId = parsePlaylistId(input);
 
 if (!playlistId) {
@@ -34,7 +36,7 @@ if (!playlistId) {
 }
 
 const before = await getQuotaUsed();
-const items = await fetchPlaylistItems(playlistId, 500);
+const items = await fetchPlaylistItems(playlistId, max);
 const after = await getQuotaUsed();
 
 if (asJson) {

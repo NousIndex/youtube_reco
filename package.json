@@ -8,7 +8,8 @@
     "build": "next build",
     "start": "next start",
     "migrate": "node --env-file=.env.local scripts/migrate.mjs",
-    "db:smoke": "node --env-file=.env.local scripts/smoke-db.mjs"
+    "db:smoke": "node --env-file=.env.local scripts/smoke-db.mjs",
+    "test": "node --test src/lib/*.test.mjs"
   },
   "dependencies": {
     "@neondatabase/serverless": "1.1.0",
