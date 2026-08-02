@@ -37,16 +37,21 @@ const seed = (artist, track, vector, language = "en", tags = []) => ({
   artist, track, vector, language, tags,
 });
 
-test("same artist is penalised, never boosted", () => {
+test("same artist is never BOOSTED, whatever the penalty setting", () => {
+  // Superseded as a default by the user's 2026-08-03 override (same artist is
+  // fine), but the invariant survives: familiarity must never earn credit.
   const seeds = [seed("A", "s1", v(1, 0)), seed("B", "s2", v(1, 0))];
   const cands = [
     seed("A", "by same artist", v(1, 0)),   // identical vector
     seed("Z", "by new artist", v(1, 0)),    // identical vector
   ];
-  const { results } = rankCandidates(seeds, cands, { limit: 2 });
-  assert.equal(results[0].artist, "Z", "new artist must outrank identical same-artist track");
-  assert.ok(results[1].sameArtist);
-  assert.ok(results[1].score < results[0].score);
+  for (const sameArtistPenalty of [0, 0.15]) {
+    const { results } = rankCandidates(seeds, cands, { limit: 2, sameArtistPenalty });
+    const same = results.find((r) => r.artist === "A");
+    const fresh = results.find((r) => r.artist === "Z");
+    assert.ok(same.score <= fresh.score,
+      `same-artist must never outscore an identical new artist (penalty=${sameArtistPenalty})`);
+  }
 });
 
 test("caps tracks per artist", () => {
@@ -162,4 +167,30 @@ test("nearestWeight defaults to the brief's centroid-only behaviour", () => {
   const dflt = rankCandidates(seeds, cands, { limit: 2 });
   const explicit = rankCandidates(seeds, cands, { limit: 2, nearestWeight: 0 });
   assert.deepEqual(dflt.results.map((r) => r.track), explicit.results.map((r) => r.track));
+});
+
+/* ---------------------------------------------------------------- *
+ * Same-artist policy. The user overrode BUILD_BRIEF on 2026-08-03:
+ * same artist is acceptable. Default penalty is 0, but the dial must
+ * keep working so the brief's behaviour is one argument away.
+ * ---------------------------------------------------------------- */
+test("by default a same-artist track is NOT penalised", () => {
+  const seeds = [seed("A", "s1", v(1, 0)), seed("B", "s2", v(1, 0))];
+  const cands = [seed("A", "same artist", v(1, 0)), seed("Z", "new artist", v(1, 0))];
+  const { results } = rankCandidates(seeds, cands, { limit: 2 });
+  assert.equal(results[0].score, results[1].score, "identical vectors must now score identically");
+});
+
+test("sameArtistPenalty still restores the brief's behaviour", () => {
+  const seeds = [seed("A", "s1", v(1, 0)), seed("B", "s2", v(1, 0))];
+  const cands = [seed("A", "same artist", v(1, 0)), seed("Z", "new artist", v(1, 0))];
+  const { results } = rankCandidates(seeds, cands, { limit: 2, sameArtistPenalty: 0.15 });
+  assert.equal(results[0].artist, "Z");
+});
+
+test("a per-artist cap still applies, for page variety", () => {
+  const seeds = [seed("S", "s", v(1, 0))];
+  const cands = ["a", "b", "c", "d", "e"].map((n) => seed("Prolific", n, v(1, 0)));
+  const { results } = rankCandidates(seeds, cands, { limit: 10 });
+  assert.equal(results.length, 3);
 });

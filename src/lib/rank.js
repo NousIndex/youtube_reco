@@ -8,9 +8,14 @@
  * Three rules carry the product thesis, and all three are about *not* doing
  * the obvious thing:
  *
- *   1. Same-artist matches are PENALISED, never boosted. The user is not an
- *      artist-loyal listener — an artist they like has songs they don't.
- *   2. No artist may take more than a couple of slots in the final list.
+ *   1. Same-artist handling. BUILD_BRIEF calls artist-driven matching "the
+ *      single most important design constraint" and mandates a penalty. The
+ *      user overrode that on 2026-08-03: same artist is fine. The penalty is
+ *      therefore 0 by DEFAULT, not removed — `sameArtistPenalty` still works
+ *      and restoring the brief's behaviour is a one-argument change.
+ *   2. A per-artist cap survives regardless, at 3. This is about page variety
+ *      rather than artist loyalty: without any cap one prolific artist can
+ *      take every slot, which is a worse page whatever your view on artists.
  *   3. The output language mix follows the seed language mix. An all-English
  *      playlist returns English only; a 70/30 playlist returns roughly 70/30.
  */
@@ -81,8 +86,8 @@ function explain(candidate, nearestSeed, sharedTags) {
 export function rankCandidates(seeds, candidates, opts = {}) {
   const {
     limit = 40,
-    maxPerArtist = 2,
-    sameArtistPenalty = 0.15,
+    maxPerArtist = 3,
+    sameArtistPenalty = 0,
     matchLanguageMix = true,
     /* Blend of centroid similarity and nearest-seed similarity.
      *
@@ -136,8 +141,9 @@ export function rankCandidates(seeds, candidates, opts = {}) {
       const candTags = tagNames(cand).map((t) => t.toLowerCase());
       const shared = candTags.filter((t) => seedTagCounts.has(t));
 
-      /* The anti-artist-loyalty rule. Subtracted, never added: an artist
-       * already in the playlist gets no credit for being familiar. */
+      /* Same-artist adjustment. Default 0 per the user's instruction; when
+       * set it is SUBTRACTED, never added, so a familiar artist never gets
+       * credit merely for being familiar. */
       const isSameArtist = seedArtists.has(normaliseArtist(cand.artist));
       const blended =
         nearestWeight > 0
