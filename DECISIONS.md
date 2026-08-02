@@ -174,6 +174,53 @@ layer with "Database request failed" — no error code, no column, no statement.
 The separator is now U+001F (ASCII unit separator), written as
 `String.fromCharCode(0x1f)` so no invisible control byte sits in the source.
 
+## Tag profile must be TF-IDF, not a sum
+
+**The most consequential finding in Phase 3.**
+
+Scoring the playlist's tags by summing each tag's strength across seeds ranked
+`pop` at 251 against 53 for the runner-up — it sits at full strength on 51 of
+120 seeds. `tag.getTopTracks("pop")` then returns the most-played pop songs
+ever recorded. The tag path produced five Michael Jackson tracks, Kylie Minogue
+and Justin Timberlake.
+
+That is a global-popularity recommender wearing a vibe recommender's clothes,
+and it defeats the product thesis precisely where BUILD_BRIEF says the thesis
+lives: the tag path is supposed to surface songs that share a vibe *without*
+sharing an artist graph.
+
+A tag on nearly every seed describes the playlist but discriminates nothing
+within it. Scoring is now `mass × idf`, where mass is the tag's **average**
+strength where it appears (not the sum) and idf is `log(seeds / seeds carrying
+it)`. `minSeeds` guards the other end, since a tag on one outlier gets a huge
+idf and would win on noise.
+
+Residual limitation, not yet solved: even after this, the reference playlist's
+top tags are genre-ish (`rap`, `indie`, `rnb`) rather than mood-ish
+(`melancholic`, `dreamy`). That is what Last.fm's crowd tags actually contain
+for mainstream Western pop — it is a data limit, not a scoring bug. Phase 5's
+embedding of lyrics + tags is what has to carry mood discrimination for this
+kind of playlist.
+
+## Candidate pool is capped per artist
+
+Both source paths concentrate on artists: co-listening follows the listener
+graph, and `tag.getTopTracks` is popularity-ranked within a tag, so a prolific
+artist sweeps it. Unchecked, Kanye West took 18 of 774 pool slots and six of
+the top ten tag-only candidates.
+
+Phase 5 caps the final list at ~2 per artist regardless, so those slots were
+never going to survive. They would only have crowded out the variety ranking
+is meant to choose between, and burned a lyric fetch and an embedding each.
+Pool cap is 4 per artist, applied after sorting so each artist keeps its
+strongest.
+
+## `similar` is a reserved word in Postgres
+
+`SIMILAR` (as in `SIMILAR TO`) cannot be a bare column name. The column is
+`similar_tracks`. The failure mode is a syntax error pointing at the *next*
+line, which reads as a malformed table definition rather than a keyword clash.
+
 ## Reference playlist is a weak parser test
 
 `PLQiaJ70PWHaVUctPs0_1CGuK_6gCwMiUs` is 98% `- Topic` channels, where the
