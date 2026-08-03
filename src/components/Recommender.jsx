@@ -48,22 +48,21 @@ export default function Recommender({ initialQuota, quotaLimit }) {
   const [quota, setQuota] = useState(initialQuota);
   const cancelled = useRef(false);
 
-  const run = useCallback(
-    async (e) => {
-      e.preventDefault();
+  const launch = useCallback(
+    async ({ offset = 0, refresh = false } = {}) => {
       if (!url.trim() || state === "running") return;
 
       cancelled.current = false;
       setState("running");
       setError(null);
-      setData(null);
+      if (refresh) setData(null);
       setProgress({ label: "Starting", done: 0, total: 0 });
 
       try {
         const created = await fetch("/api/jobs", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ playlistUrl: url, limit: 24 }),
+          body: JSON.stringify({ playlistUrl: url, limit: 24, offset, refresh }),
         });
         const job = await safeJson(created);
         if (!created.ok || !job.id) {
@@ -108,6 +107,14 @@ export default function Recommender({ initialQuota, quotaLimit }) {
       }
     },
     [url, state]
+  );
+
+  const run = useCallback(
+    (e) => {
+      e.preventDefault();
+      launch({ offset: 0, refresh: false });
+    },
+    [launch]
   );
 
   /* Written back to the shared cache so no user is offered this dead result
@@ -274,6 +281,12 @@ export default function Recommender({ initialQuota, quotaLimit }) {
                 {data.profile.tags.length > 0 && (
                   <div>sounds like: {data.profile.tags.slice(0, 6).join(", ")}</div>
                 )}
+                {typeof data.depth === "number" && (
+                  <div>
+                    showing {data.offset + 1}–{data.offset + data.tracks.length} of{" "}
+                    {data.depth} ranked
+                  </div>
+                )}
                 {data.stats.searched > 0 && (
                   <div>
                     {data.stats.searched} video lookups spent · {data.stats.fromCache} from cache
@@ -286,6 +299,47 @@ export default function Recommender({ initialQuota, quotaLimit }) {
                 {data.tracks.map((t) => (
                   <TrackCard key={`${t.artist}|${t.title}`} track={t} />
                 ))}
+              </div>
+
+              {/* The list is deterministic and cached, so the same playlist
+                  always shows the same songs. "Discover more" advances a
+                  window through the stored ranking — different songs, no
+                  recomputation, no API cost beyond resolving the new videos.
+                  "Start over" is the only thing that recomputes, and the only
+                  way to pick up songs added to the playlist. */}
+              <div style={{ display: "flex", gap: 8, marginTop: 18, flexWrap: "wrap" }}>
+                <button
+                  onClick={() => launch({ offset: (data.offset ?? 0) + data.tracks.length })}
+                  disabled={state === "running"}
+                  style={{
+                    fontFamily: "var(--mono)",
+                    fontSize: 12,
+                    padding: "8px 13px",
+                    border: "1px solid var(--line)",
+                    borderRadius: 3,
+                    background: "var(--accent)",
+                    color: "#fff",
+                    cursor: state === "running" ? "default" : "pointer",
+                  }}
+                >
+                  discover more
+                </button>
+                <button
+                  onClick={() => launch({ offset: 0, refresh: true })}
+                  disabled={state === "running"}
+                  style={{
+                    fontFamily: "var(--mono)",
+                    fontSize: 12,
+                    padding: "8px 13px",
+                    border: "1px solid var(--line)",
+                    borderRadius: 3,
+                    background: "transparent",
+                    color: "var(--muted)",
+                    cursor: state === "running" ? "default" : "pointer",
+                  }}
+                >
+                  start over
+                </button>
               </div>
             </>
           )}

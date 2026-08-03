@@ -34,6 +34,11 @@ import { resolveVideos } from "./resolve-video.js";
  * work), so the budget must be comfortably under the ceiling, not near it. */
 const TICK_BUDGET_MS = Number(process.env.TICK_BUDGET_MS ?? 25_000);
 
+/* Rank deeper than one page so "discover more" has somewhere to go. Ranking is
+ * free once the vectors exist; it is resolving videos that costs quota, and
+ * only the visible window is ever resolved. */
+const RANK_DEPTH = 100;
+
 export const STAGES = [
   "ingest",
   "canonicalise",
@@ -58,18 +63,28 @@ export function stageLabel(stage) {
   return LABELS[stage] ?? stage;
 }
 
-export async function createJob(playlistId, limit = 24) {
+export async function createJob(playlistId, limit = 24, { offset = 0, refresh = false } = {}) {
   const id = randomUUID();
   await sql`
-    INSERT INTO jobs (id, playlist_id, limit_n, status, stage)
-    VALUES (${id}, ${playlistId}, ${limit}, 'pending', 'ingest')
+    INSERT INTO jobs (id, playlist_id, limit_n, status, stage, offset_n, refresh)
+    VALUES (${id}, ${playlistId}, ${limit}, 'pending', 'ingest', ${offset}, ${refresh})
   `;
   return id;
 }
 
+/** How many recommendations are cached for a playlist, if any. */
+export async function cachedDepth(playlistId) {
+  const { rows } = await sql`
+    SELECT jsonb_array_length(ranked) AS n FROM playlist_results
+    WHERE playlist_id = ${playlistId}
+  `;
+  return rows[0]?.n ?? 0;
+}
+
 export async function getJob(id) {
   const { rows } = await sql`
-    SELECT id, playlist_id, limit_n, status, stage, done_n, total_n, result, error
+    SELECT id, playlist_id, limit_n, status, stage, done_n, total_n, result, error,
+           offset_n, refresh
     FROM jobs WHERE id = ${id}
   `;
   return rows[0] ?? null;
@@ -102,6 +117,19 @@ export async function tick(id, budgetMs = TICK_BUDGET_MS) {
 
   try {
     await save(id, { status: "running" });
+
+    /* ---- cached ranking ------------------------------------------------
+     * The pipeline is deterministic, so a playlist already ranked needs none
+     * of it again. Straight to resolving the requested window. */
+    if (!job.refresh) {
+      const { rows: hit } = await sql`
+        SELECT ranked, profile FROM playlist_results WHERE playlist_id = ${job.playlist_id}
+      `;
+      if (hit.length) {
+        await save(id, { stage: "resolve" });
+        return await finish(id, job, hit[0].ranked, hit[0].profile);
+      }
+    }
 
     /* ---- ingest: the one stage with no cache of its own ---------------- */
     let items;
@@ -199,46 +227,88 @@ export async function tick(id, budgetMs = TICK_BUDGET_MS) {
       return publicState(await getJob(id));
     }
 
-    /* ---- rank + resolve videos ----------------------------------------- */
-    const ranked = rankCandidates(seedV.out, candV.out, { limit: job.limit_n });
+    /* ---- rank, store, resolve only the visible window ------------------ */
+    const ranked = rankCandidates(seedV.out, candV.out, { limit: RANK_DEPTH });
     if (!ranked.centroidOk) throw new Error("could not build a taste profile from this playlist");
 
-    const { tracks, stats: videoStats } = await resolveVideos(ranked.results);
-
-    const result = {
-      tracks: tracks.map((t) => ({
-        videoId: t.videoId,
-        title: t.track,
-        artist: t.artist,
-        embeddable: t.embeddable,
-        matchedOn: t.matchedOn,
-        href: t.href,
-        language: t.language,
-        similarity: Number(t.similarity?.toFixed(4)),
-      })),
-      profile: {
-        languages: ranked.seedProfile,
-        tags: tagProfile.slice(0, 10).map((t) => t.name),
-        playlistSize: items.length,
-        seeds: seeds.length,
-        candidates: candidates.length,
-      },
-      quota: { used: await getQuotaUsed(), limit: DAILY_LIMIT },
-      stats: { ...ranked.stats, ...videoStats },
+    const rankedPlain = ranked.results.map((t) => ({
+      artist: t.artist,
+      track: t.track,
+      matchedOn: t.matchedOn,
+      language: t.language,
+      similarity: Number(t.similarity?.toFixed(4)),
+    }));
+    const profile = {
+      languages: ranked.seedProfile,
+      tags: tagProfile.slice(0, 10).map((t) => t.name),
+      playlistSize: items.length,
+      seeds: seeds.length,
+      candidates: candidates.length,
     };
 
-    await save(id, {
-      status: "done",
-      stage: "done",
-      done_n: result.tracks.length,
-      total_n: result.tracks.length,
-      result,
-    });
-    return publicState(await getJob(id));
+    await sql`
+      INSERT INTO playlist_results (playlist_id, ranked, profile, computed_at)
+      VALUES (${job.playlist_id}, ${JSON.stringify(rankedPlain)}::jsonb,
+              ${JSON.stringify(profile)}::jsonb, NOW())
+      ON CONFLICT (playlist_id) DO UPDATE SET
+        ranked = EXCLUDED.ranked, profile = EXCLUDED.profile, computed_at = NOW()
+    `;
+
+    await save(id, { stage: "resolve" });
+    return await finish(id, job, rankedPlain, profile);
   } catch (err) {
     await save(id, { status: "error", error: err.message });
     return publicState(await getJob(id));
   }
+}
+
+/**
+ * Turn a stored ranking into a finished job: take the requested window,
+ * resolve just those to videos, and save.
+ *
+ * Windowing is why the ranking is stored deeper than a page. Re-running the
+ * pipeline returns identical songs — determinism is exactly what makes the
+ * list stable, and exactly what makes "give me different ones" impossible
+ * without a window to advance.
+ */
+async function finish(id, job, rankedPlain, profile) {
+  const offset = job.offset_n ?? 0;
+  const total = rankedPlain.length;
+
+  /* Wrap around rather than running dry, so the button always does something. */
+  const window = [];
+  for (let i = 0; i < Math.min(job.limit_n, total); i++) {
+    window.push(rankedPlain[(offset + i) % total]);
+  }
+
+  const { tracks, stats: videoStats } = await resolveVideos(window);
+
+  const result = {
+    tracks: tracks.map((t) => ({
+      videoId: t.videoId,
+      title: t.track,
+      artist: t.artist,
+      embeddable: t.embeddable,
+      matchedOn: t.matchedOn,
+      href: t.href,
+      language: t.language,
+      similarity: t.similarity,
+    })),
+    profile,
+    offset,
+    depth: total,
+    quota: { used: await getQuotaUsed(), limit: DAILY_LIMIT },
+    stats: videoStats,
+  };
+
+  await save(id, {
+    status: "done",
+    stage: "done",
+    done_n: result.tracks.length,
+    total_n: result.tracks.length,
+    result,
+  });
+  return publicState(await getJob(id));
 }
 
 export function publicState(job) {

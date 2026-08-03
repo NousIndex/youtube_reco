@@ -102,14 +102,49 @@ export function usePlayer() {
 }
 
 export function PlayerProvider({ children, onEmbedBlocked }) {
-  const [current, setCurrent] = useState(null); // the track in the dock
+  const [current, setCurrent] = useState(null); // the track being played
   const [blocked, setBlocked] = useState(() => new Set()); // videoIds proven unembeddable
   const [status, setStatus] = useState("idle"); // idle | loading | playing | paused | error
   const [fault, setFault] = useState(null);
 
+  /* The player lives in a detached div created once, outside React's tree.
+   *
+   * This is not a style choice. YT.Player REPLACES its host element with an
+   * iframe, so if React owned that node it would try to reconcile a DOM it no
+   * longer recognises and throw removeChild errors on unmount. Worse, moving
+   * an iframe between parents reloads it, which would restart playback every
+   * time the open card changed.
+   *
+   * So React renders an empty slot per card, and the shell is appended into
+   * whichever slot is active. One iframe, one player, moved rather than
+   * recreated — which also keeps the "one auto-playing player per page" rule
+   * the YouTube terms impose. */
+  const shellRef = useRef(null);
   const hostRef = useRef(null);
   const playerRef = useRef(null);
   const pendingRef = useRef(null);
+  const slotsRef = useRef(new Map());
+
+  if (typeof document !== "undefined" && !shellRef.current) {
+    const shell = document.createElement("div");
+    shell.style.width = "100%";
+    /* 200px is the floor the YouTube terms require for an embedded player
+     * with controls visible. Do not shrink it. */
+    shell.style.height = "200px";
+    shell.style.background = "#000";
+    const host = document.createElement("div");
+    host.style.width = "100%";
+    host.style.height = "100%";
+    shell.appendChild(host);
+    shellRef.current = shell;
+    hostRef.current = host;
+  }
+
+  /** A card registers its slot so the shell can be moved into it. */
+  const registerSlot = useCallback((videoId, node) => {
+    if (node) slotsRef.current.set(videoId, node);
+    else slotsRef.current.delete(videoId);
+  }, []);
 
   const markBlocked = useCallback(
     (videoId) => {
@@ -129,6 +164,16 @@ export function PlayerProvider({ children, onEmbedBlocked }) {
   const play = useCallback(
     (track) => {
       if (blocked.has(track.videoId)) return; // render as a link instead
+      /* Clicking the track that is already open closes it. Opening a
+       * different one implicitly closes the first, because there is only ever
+       * one shell and it moves. */
+      if (current && current.videoId === track.videoId) {
+        if (playerRef.current && playerRef.current.stopVideo) playerRef.current.stopVideo();
+        setCurrent(null);
+        setStatus("idle");
+        setFault(null);
+        return;
+      }
       setCurrent(track);
       setFault(null);
       setStatus("loading");
@@ -139,7 +184,7 @@ export function PlayerProvider({ children, onEmbedBlocked }) {
         pendingRef.current = track.videoId;
       }
     },
-    [blocked]
+    [blocked, current]
   );
 
   const close = useCallback(() => {
@@ -150,6 +195,19 @@ export function PlayerProvider({ children, onEmbedBlocked }) {
     setStatus("idle");
     setFault(null);
   }, []);
+
+  /* Relocate the shell into the active card. Runs after render, so the slot
+   * the card just rendered exists by now. */
+  useEffect(() => {
+    const shell = shellRef.current;
+    if (!shell) return;
+    if (!current) {
+      if (shell.parentNode) shell.parentNode.removeChild(shell);
+      return;
+    }
+    const slot = slotsRef.current.get(current.videoId);
+    if (slot && shell.parentNode !== slot) slot.appendChild(shell);
+  }, [current]);
 
   /* Build the player the first time something is queued. */
   useEffect(() => {
@@ -213,144 +271,94 @@ export function PlayerProvider({ children, onEmbedBlocked }) {
   }, []);
 
   const value = useMemo(
-    () => ({ current, play, close, status, fault, blocked, markBlocked }),
-    [current, play, close, status, fault, blocked, markBlocked]
+    () => ({ current, play, close, status, fault, blocked, markBlocked, registerSlot }),
+    [current, play, close, status, fault, blocked, markBlocked, registerSlot]
   );
 
-  return (
-    <PlayerContext.Provider value={value}>
-      {children}
-      <Dock hostRef={hostRef} />
-    </PlayerContext.Provider>
-  );
+  return <PlayerContext.Provider value={value}>{children}</PlayerContext.Provider>;
 }
 
-/* ------------------------------------------------------------------ *
- * The dock.
+/**
+ * The in-card player region.
  *
- * Size floor is a hard requirement, not a taste call: YouTube's terms
- * require the player viewport to be at least 200x200 with controls
- * fully visible. 356x200 is the smallest compliant 16:9 box. Overlays
- * on top of the player are prohibited, so the chrome sits above it.
- * ------------------------------------------------------------------ */
-function Dock({ hostRef }) {
-  const { current, close, status, fault } = usePlayer();
-  const mounted = current !== null;
+ * Renders an empty div the provider appends the shared shell into, plus the
+ * chrome. Chrome sits BELOW the player, never on top of it: the YouTube terms
+ * prohibit overlaying the player, and the 200px floor lives on the shell.
+ */
+export function PlayerPanel({ track }) {
+  const { current, close, status, fault, registerSlot } = usePlayer();
+  const isCurrent = current && current.videoId === track.videoId;
+  const slotRef = useRef(null);
+
+  useEffect(() => {
+    if (!isCurrent) return undefined;
+    registerSlot(track.videoId, slotRef.current);
+    return () => registerSlot(track.videoId, null);
+  }, [isCurrent, track.videoId, registerSlot]);
+
+  if (!isCurrent) return null;
 
   return (
     <div
       className="vibe-root"
       style={{
-        position: "fixed",
-        right: 16,
-        bottom: 16,
-        zIndex: 50,
-        width: "min(356px, calc(100vw - 32px))",
-        display: mounted ? "block" : "none",
-        background: "var(--card)",
+        marginTop: 10,
         border: "1px solid var(--line)",
-        borderRadius: 4,
-        boxShadow: "0 8px 28px rgba(31,36,32,0.16)",
+        borderRadius: 3,
         overflow: "hidden",
+        background: "var(--card)",
       }}
     >
-      <Style />
+      <div ref={slotRef} style={{ width: "100%", background: "#000", minHeight: 200 }} />
 
-      {/* Chrome above the player, never on top of it. */}
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: 8,
-          padding: "8px 10px",
-          borderBottom: "1px solid var(--line)",
-        }}
-      >
-        <div style={{ minWidth: 0, flex: 1 }}>
-          <div
-            style={{
-              fontFamily: "var(--display)",
-              fontSize: 14,
-              lineHeight: 1.25,
-              whiteSpace: "nowrap",
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-            }}
-          >
-            {current ? current.title : ""}
-          </div>
-          <div
+      {status === "error" ? (
+        <div style={{ padding: "12px 12px 14px", textAlign: "center" }}>
+          <AlertTriangle size={18} style={{ color: "var(--flag)" }} />
+          <p style={{ fontSize: 13, margin: "8px 0 0", color: "var(--muted)" }}>
+            {faultCopy(fault)}
+          </p>
+          <a
+            href={watchUrl(track.videoId)}
+            target="_blank"
+            rel="noopener"
             style={{
               fontFamily: "var(--mono)",
-              fontSize: 11,
-              color: "var(--muted)",
-              whiteSpace: "nowrap",
-              overflow: "hidden",
-              textOverflow: "ellipsis",
+              fontSize: 12,
+              color: "var(--accent)",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 6,
+              marginTop: 8,
             }}
           >
-            {current ? current.artist : ""}
-          </div>
+            Open on YouTube <ExternalLink size={12} />
+          </a>
         </div>
-        <button
-          onClick={close}
-          aria-label="Close player"
+      ) : (
+        <div
           style={{
-            background: "none",
-            border: "none",
-            cursor: "pointer",
-            color: "var(--muted)",
-            padding: 4,
             display: "flex",
+            justifyContent: "flex-end",
+            padding: "6px 8px",
+            borderTop: "1px solid var(--line)",
           }}
         >
-          <X size={16} />
-        </button>
-      </div>
-
-      {/* 200px floor enforced here. */}
-      <div style={{ position: "relative", height: 200, background: "#000" }}>
-        <div ref={hostRef} style={{ width: "100%", height: "100%" }} />
-
-        {status === "error" && (
-          <div
+          <button
+            onClick={close}
+            aria-label="Close player"
             style={{
-              position: "absolute",
-              inset: 0,
-              background: "var(--card)",
+              background: "none",
+              border: "none",
+              cursor: "pointer",
+              color: "var(--muted)",
+              padding: 4,
               display: "flex",
-              flexDirection: "column",
-              alignItems: "center",
-              justifyContent: "center",
-              gap: 10,
-              padding: 16,
-              textAlign: "center",
             }}
           >
-            <AlertTriangle size={18} style={{ color: "var(--flag)" }} />
-            <p style={{ fontSize: 13, margin: 0, color: "var(--muted)" }}>
-              {faultCopy(fault)}
-            </p>
-            {current && (
-              <a
-                href={watchUrl(current.videoId)}
-                target="_blank"
-                rel="noopener"
-                style={{
-                  fontFamily: "var(--mono)",
-                  fontSize: 12,
-                  color: "var(--accent)",
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: 6,
-                }}
-              >
-                Open on YouTube <ExternalLink size={12} />
-              </a>
-            )}
-          </div>
-        )}
-      </div>
+            <X size={16} />
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -398,8 +406,7 @@ export function TrackCard({ track }) {
     <article
       className="vibe-root"
       style={{
-        display: "flex",
-        gap: 14,
+        display: "block",
         padding: 12,
         background: "var(--card)",
         border: "1px solid var(--line)",
@@ -410,6 +417,7 @@ export function TrackCard({ track }) {
     >
       <Style />
 
+      <div style={{ display: "flex", gap: 14, alignItems: "flex-start" }}>
       {unplayable ? (
         <a
           href={href}
@@ -545,6 +553,9 @@ export function TrackCard({ track }) {
           </p>
         )}
       </div>
+      </div>
+
+      <PlayerPanel track={track} />
     </article>
   );
 }

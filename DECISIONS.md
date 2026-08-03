@@ -481,3 +481,48 @@ is now the furthest point reached, so it is monotonic.
 `maxDuration` to 60 because Hobby caps there — the earlier `300` was silently
 unenforceable. Tick budget dropped 45s -> 25s to leave room under that ceiling
 for request overhead and the final save.
+
+## Recommendations are cached and windowed
+
+Two problems that look like one.
+
+**Stability.** The pipeline is deterministic — same playlist, same caches, same
+ranking — so re-running it produced an identical list while costing minutes of
+API calls. `playlist_results` stores the ranking, so a repeat visit is instant
+and, more importantly, shows the same songs. A recommendation list that
+reshuffles on every page load is not a list, it is noise.
+
+**Discovery.** That same determinism makes "give me different ones" impossible
+by re-running: it would return exactly what it just returned. So the ranking is
+stored 100 deep and a page is a *window* into it. "Discover more" advances the
+offset — different songs, nothing recomputed, and no cost beyond resolving the
+new videos. It wraps rather than running dry.
+
+Video ids are deliberately not stored in `playlist_results`. Resolving costs
+100 quota units each, so only the visible window is ever resolved, and those
+live in `video_resolutions` where every user shares them.
+
+"Start over" (`refresh: true`) is the only path that recomputes, and the only
+way to pick up songs added to the playlist since it was last run.
+
+## The player moved into the card, and why that needed care
+
+Requested change: play inline beneath the clicked song rather than in a fixed
+corner dock, with opening one closing the other.
+
+The naive version breaks badly. `YT.Player` **replaces its host element with an
+iframe**, so if React owns that node it reconciles against a DOM it no longer
+recognises and throws `removeChild` errors — the exact failure BUILD_BRIEF
+warns about. Worse, moving an iframe between parents *reloads* it, so playback
+would restart every time the open card changed.
+
+So the player lives in a detached div created once, outside React's tree.
+React renders an empty slot per card; an effect appends the shared shell into
+whichever slot is active. One iframe, moved rather than recreated.
+
+That also preserves the constraint that made the original a dock: the YouTube
+terms allow **one auto-playing player per page**. Moving a single shell keeps
+that true, where rendering a player per card would not.
+
+Kept unchanged because they are compliance, not taste: the 200px height floor,
+chrome below the player rather than overlaid, and the 160x90 thumbnail.
