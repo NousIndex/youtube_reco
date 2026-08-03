@@ -526,3 +526,33 @@ that true, where rendering a player per card would not.
 
 Kept unchanged because they are compliance, not taste: the 200px height floor,
 chrome below the player rather than overlaid, and the 160x90 thumbnail.
+
+## Correction: moving an iframe reloads it
+
+An earlier note here claimed the inline player worked by keeping one iframe and
+moving it into the active card, "moved rather than recreated". **That was
+wrong**, and it produced a visible bug: clicking a second song showed the
+player under the new card but kept playing the FIRST song.
+
+Re-parenting an iframe makes the browser tear down and reload it. So the
+sequence was: `loadVideoById` sets the new video, the shell is appended
+elsewhere, the iframe reloads from its original `src`, and the first video
+plays again. The DOM move silently undid the API call.
+
+The player is now destroyed and rebuilt in whichever card is open. React still
+never owns the element handed to `YT.Player` — each card renders a stable empty
+slot and the host div is created imperatively inside it, so the element the API
+replaces is one React never knew about. Only one player is alive at a time,
+which is what the terms require.
+
+`loadVideoById` is gone entirely. With a rebuild-per-card model it raced the
+teardown, and calling it was how the wrong song kept playing.
+
+## Player sizing: 16:9, floored at 200px
+
+A flat `height: 200` was correct in the old corner dock, where the box was
+356px wide. Inline in a 640px card the same 200px is a long thin letterbox.
+
+The slot is now `aspect-ratio: 16 / 9` with `min-height: 200px` — proper
+proportions at any card width, while keeping the floor the YouTube terms
+require for a player with visible controls.

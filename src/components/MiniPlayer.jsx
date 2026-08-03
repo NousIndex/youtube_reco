@@ -107,40 +107,25 @@ export function PlayerProvider({ children, onEmbedBlocked }) {
   const [status, setStatus] = useState("idle"); // idle | loading | playing | paused | error
   const [fault, setFault] = useState(null);
 
-  /* The player lives in a detached div created once, outside React's tree.
+  /* The player is DESTROYED AND REBUILT in whichever card is open.
    *
-   * This is not a style choice. YT.Player REPLACES its host element with an
-   * iframe, so if React owned that node it would try to reconcile a DOM it no
-   * longer recognises and throw removeChild errors on unmount. Worse, moving
-   * an iframe between parents reloads it, which would restart playback every
-   * time the open card changed.
+   * The tempting alternative — keep one iframe and move it into the active
+   * card — does not work: re-parenting an iframe makes the browser reload it,
+   * so it restarts from its original src and plays the FIRST video you clicked
+   * no matter what loadVideoById was told. Rebuilding is the correct trade.
    *
-   * So React renders an empty slot per card, and the shell is appended into
-   * whichever slot is active. One iframe, one player, moved rather than
-   * recreated — which also keeps the "one auto-playing player per page" rule
-   * the YouTube terms impose. */
-  const shellRef = useRef(null);
-  const hostRef = useRef(null);
+   * React must never own the element YT.Player is given, because the API
+   * REPLACES that element with an iframe and React would then reconcile
+   * against a node that is no longer there (the removeChild error BUILD_BRIEF
+   * warns about). So each card renders a stable empty slot, and the host div
+   * handed to YT.Player is created imperatively inside it — React never knows
+   * that child exists.
+   *
+   * Only one player exists at a time, which is what the YouTube terms require. */
   const playerRef = useRef(null);
-  const pendingRef = useRef(null);
   const slotsRef = useRef(new Map());
 
-  if (typeof document !== "undefined" && !shellRef.current) {
-    const shell = document.createElement("div");
-    shell.style.width = "100%";
-    /* 200px is the floor the YouTube terms require for an embedded player
-     * with controls visible. Do not shrink it. */
-    shell.style.height = "200px";
-    shell.style.background = "#000";
-    const host = document.createElement("div");
-    host.style.width = "100%";
-    host.style.height = "100%";
-    shell.appendChild(host);
-    shellRef.current = shell;
-    hostRef.current = host;
-  }
-
-  /** A card registers its slot so the shell can be moved into it. */
+  /** A card registers its slot div so the player can be built inside it. */
   const registerSlot = useCallback((videoId, node) => {
     if (node) slotsRef.current.set(videoId, node);
     else slotsRef.current.delete(videoId);
@@ -164,11 +149,12 @@ export function PlayerProvider({ children, onEmbedBlocked }) {
   const play = useCallback(
     (track) => {
       if (blocked.has(track.videoId)) return; // render as a link instead
-      /* Clicking the track that is already open closes it. Opening a
-       * different one implicitly closes the first, because there is only ever
-       * one shell and it moves. */
+      /* Clicking the open track closes it; clicking a different one opens
+       * that instead. Both are just state — the effect below rebuilds the
+       * player wherever it now belongs. Deliberately no loadVideoById call:
+       * the player is about to be recreated with the right video, and calling
+       * it here raced the rebuild and was how the wrong song kept playing. */
       if (current && current.videoId === track.videoId) {
-        if (playerRef.current && playerRef.current.stopVideo) playerRef.current.stopVideo();
         setCurrent(null);
         setStatus("idle");
         setFault(null);
@@ -177,52 +163,45 @@ export function PlayerProvider({ children, onEmbedBlocked }) {
       setCurrent(track);
       setFault(null);
       setStatus("loading");
-
-      if (playerRef.current && playerRef.current.loadVideoById) {
-        playerRef.current.loadVideoById(track.videoId);
-      } else {
-        pendingRef.current = track.videoId;
-      }
     },
     [blocked, current]
   );
 
   const close = useCallback(() => {
-    if (playerRef.current && playerRef.current.stopVideo) {
-      playerRef.current.stopVideo();
-    }
+    /* Clearing state runs the effect cleanup, which destroys the player. */
     setCurrent(null);
     setStatus("idle");
     setFault(null);
   }, []);
 
-  /* Relocate the shell into the active card. Runs after render, so the slot
-   * the card just rendered exists by now. */
+  /* Build the player inside the open card; tear it down when that changes.
+   *
+   * Keyed on the video id, so switching cards runs the cleanup (destroying the
+   * old player) before building the new one. That ordering is what guarantees
+   * only one player is ever alive. */
+  const currentId = current ? current.videoId : null;
   useEffect(() => {
-    const shell = shellRef.current;
-    if (!shell) return;
-    if (!current) {
-      if (shell.parentNode) shell.parentNode.removeChild(shell);
-      return;
-    }
-    const slot = slotsRef.current.get(current.videoId);
-    if (slot && shell.parentNode !== slot) slot.appendChild(shell);
-  }, [current]);
+    if (!currentId) return undefined;
 
-  /* Build the player the first time something is queued. */
-  useEffect(() => {
-    if (!current || playerRef.current || !hostRef.current) return;
+    const slot = slotsRef.current.get(currentId);
+    if (!slot) return undefined;
 
     let cancelled = false;
 
+    /* A fresh host per build. YT.Player replaces it with an iframe, and since
+     * React never rendered it, React never tries to remove it. */
+    const host = document.createElement("div");
+    host.style.width = "100%";
+    host.style.height = "100%";
+    slot.replaceChildren(host);
+
     loadYouTubeAPI()
       .then((YT) => {
-        if (cancelled || !YT || !hostRef.current) return;
-
-        playerRef.current = new YT.Player(hostRef.current, {
+        if (cancelled || !YT) return;
+        playerRef.current = new YT.Player(host, {
           width: "100%",
           height: "100%",
-          videoId: pendingRef.current || current.videoId,
+          videoId: currentId,
           playerVars: {
             playsinline: 1, // don't hijack fullscreen on iOS
             rel: 0,
@@ -236,9 +215,8 @@ export function PlayerProvider({ children, onEmbedBlocked }) {
               else if (e.data === window.YT.PlayerState.ENDED) setStatus("idle");
             },
             onError: (e) => {
-              const id = pendingRef.current || (current && current.videoId);
               if (EMBED_BLOCKED.has(e.data)) {
-                markBlocked(id);
+                markBlocked(currentId);
                 setFault("blocked");
               } else if (VIDEO_GONE.has(e.data)) {
                 setFault("gone");
@@ -257,18 +235,22 @@ export function PlayerProvider({ children, onEmbedBlocked }) {
 
     return () => {
       cancelled = true;
-    };
-  }, [current, markBlocked]);
-
-  /* Tear the player down only when the component unmounts. */
-  useEffect(() => {
-    return () => {
       if (playerRef.current && playerRef.current.destroy) {
-        playerRef.current.destroy();
-        playerRef.current = null;
+        try {
+          playerRef.current.destroy();
+        } catch {
+          /* already gone with its host */
+        }
+      }
+      playerRef.current = null;
+      /* Emptied imperatively, for the same reason it was filled imperatively. */
+      try {
+        slot.replaceChildren();
+      } catch {
+        /* slot already unmounted */
       }
     };
-  }, []);
+  }, [currentId, markBlocked]);
 
   const value = useMemo(
     () => ({ current, play, close, status, fault, blocked, markBlocked, registerSlot }),
@@ -309,7 +291,13 @@ export function PlayerPanel({ track }) {
         background: "var(--card)",
       }}
     >
-      <div ref={slotRef} style={{ width: "100%", background: "#000", minHeight: 200 }} />
+      {/* 16:9, because a full-width card at a flat 200px was letterboxed into
+          a long thin strip. minHeight keeps the 200px floor the YouTube terms
+          require for a player with visible controls. */}
+      <div
+        ref={slotRef}
+        style={{ width: "100%", aspectRatio: "16 / 9", minHeight: 200, background: "#000" }}
+      />
 
       {status === "error" ? (
         <div style={{ padding: "12px 12px 14px", textAlign: "center" }}>
