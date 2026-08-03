@@ -6,48 +6,109 @@
  * PlayerProvider owns the single docked player (one auto-playing player per
  * page is a terms requirement), TrackCard already handles the three states,
  * and QuotaMeter already explains what quota means to a user who never asked
- * about APIs. */
+ * about APIs.
+ *
+ * Work runs as a resumable job, not a request. A cold playlist needs 300-560s
+ * against a 300s function ceiling, so the client creates a job and then drives
+ * it by polling: each poll advances the job by one bounded tick. Every tick is
+ * idempotent and cache-backed, so a dropped poll costs time and nothing else. */
 
-import { useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { PlayerProvider, QuotaMeter, TrackCard } from "./MiniPlayer";
 
 const LANGUAGE_NAMES = { en: "English", ja: "Japanese", zh: "Chinese", ko: "Korean" };
+
+/**
+ * Parse a response that is *supposed* to be JSON but might not be.
+ *
+ * A timeout or crash returns an HTML error page, and calling res.json() on
+ * that throws `Unexpected token 'A', "An error o"...` — which buries the real
+ * failure behind a parser complaint. Read the text first, then decide.
+ */
+async function safeJson(res) {
+  const text = await res.text();
+  try {
+    return JSON.parse(text);
+  } catch {
+    const snippet = text.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, 160);
+    return {
+      error:
+        `The server returned ${res.status} ${res.statusText || ""} instead of data` +
+        (snippet ? `: ${snippet}` : "."),
+    };
+  }
+}
 
 export default function Recommender({ initialQuota, quotaLimit }) {
   const [url, setUrl] = useState("");
   const [state, setState] = useState("idle"); // idle | running | done | error
   const [error, setError] = useState(null);
   const [data, setData] = useState(null);
+  const [progress, setProgress] = useState(null);
   const [quota, setQuota] = useState(initialQuota);
+  const cancelled = useRef(false);
 
-  async function run(e) {
-    e.preventDefault();
-    if (!url.trim() || state === "running") return;
+  const run = useCallback(
+    async (e) => {
+      e.preventDefault();
+      if (!url.trim() || state === "running") return;
 
-    setState("running");
-    setError(null);
-    setData(null);
+      cancelled.current = false;
+      setState("running");
+      setError(null);
+      setData(null);
+      setProgress({ label: "Starting", done: 0, total: 0 });
 
-    try {
-      const res = await fetch("/api/recommend", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ playlistUrl: url, limit: 24 }),
-      });
-      const json = await res.json();
-      if (!res.ok) {
-        setError(json.error ?? `request failed (${res.status})`);
+      try {
+        const created = await fetch("/api/jobs", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ playlistUrl: url, limit: 24 }),
+        });
+        const job = await safeJson(created);
+        if (!created.ok || !job.id) {
+          setError(job.error ?? `could not start (${created.status})`);
+          setState("error");
+          return;
+        }
+
+        /* Drive the job. Each POST advances it by one tick; there is no
+         * background worker on Hobby, so the poll is the worker. */
+        for (let i = 0; i < 400; i++) {
+          if (cancelled.current) return;
+
+          const res = await fetch(`/api/jobs/${job.id}`, { method: "POST" });
+          const s = await safeJson(res);
+
+          if (s.error && !s.status) {
+            setError(s.error);
+            setState("error");
+            return;
+          }
+          setProgress({ label: s.label, done: s.done, total: s.total });
+
+          if (s.status === "error") {
+            setError(s.error ?? "the job failed");
+            setState("error");
+            return;
+          }
+          if (s.status === "done" && s.result) {
+            setData(s.result);
+            if (s.result.quota) setQuota(s.result.quota.used);
+            setProgress(null);
+            setState("done");
+            return;
+          }
+        }
+        setError("gave up after 400 ticks — something is not progressing");
         setState("error");
-        return;
+      } catch (err) {
+        setError(err.message);
+        setState("error");
       }
-      setData(json);
-      if (json.quota) setQuota(json.quota.used);
-      setState("done");
-    } catch (err) {
-      setError(err.message);
-      setState("error");
-    }
-  }
+    },
+    [url, state]
+  );
 
   /* Written back to the shared cache so no user is offered this dead result
    * again — the pre-check misses region blocks, which only surface on play. */
@@ -94,7 +155,7 @@ export default function Recommender({ initialQuota, quotaLimit }) {
           <form onSubmit={run} style={{ display: "flex", gap: 8, marginBottom: 14 }}>
             <input
               value={url}
-              onChange={(e) => setUrl(e.target.value)}
+              onChange={(ev) => setUrl(ev.target.value)}
               placeholder="https://www.youtube.com/playlist?list=..."
               aria-label="YouTube playlist URL"
               style={{
@@ -127,12 +188,48 @@ export default function Recommender({ initialQuota, quotaLimit }) {
             </button>
           </form>
 
-          {state === "running" && (
-            <p style={{ fontSize: 13, color: "var(--muted)", lineHeight: 1.5, margin: "0 0 22px" }}>
-              Reading the playlist, working out its vibe, then finding matches. A
-              playlist seen before returns in seconds; a new one takes several
-              minutes, and long ones can exceed the server limit.
-            </p>
+          {progress && (
+            <div style={{ margin: "0 0 22px" }}>
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  fontFamily: "var(--mono)",
+                  fontSize: 11.5,
+                  color: "var(--muted)",
+                  marginBottom: 5,
+                }}
+              >
+                <span style={{ color: "var(--ink)" }}>{progress.label}…</span>
+                {progress.total > 0 && (
+                  <span>
+                    {progress.done} / {progress.total}
+                  </span>
+                )}
+              </div>
+              <div
+                style={{ height: 3, background: "var(--line)", borderRadius: 2, overflow: "hidden" }}
+                role="progressbar"
+                aria-valuenow={progress.total ? Math.round((progress.done / progress.total) * 100) : 0}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-label="Progress"
+              >
+                <div
+                  style={{
+                    width: progress.total ? `${Math.min(100, (progress.done / progress.total) * 100)}%` : "12%",
+                    height: "100%",
+                    background: "var(--accent)",
+                    transition: "width 400ms ease",
+                  }}
+                />
+              </div>
+              <p style={{ fontSize: 12, color: "var(--muted)", margin: "8px 0 0", lineHeight: 1.5 }}>
+                A playlist nobody has run before takes several minutes. One seen
+                before returns in seconds. Leave this tab open — closing it pauses
+                the job rather than losing it.
+              </p>
+            </div>
           )}
 
           {error && (
@@ -179,8 +276,7 @@ export default function Recommender({ initialQuota, quotaLimit }) {
                 )}
                 {data.stats.searched > 0 && (
                   <div>
-                    {data.stats.searched} video lookups spent · {data.stats.fromCache} from
-                    cache
+                    {data.stats.searched} video lookups spent · {data.stats.fromCache} from cache
                     {data.stats.quotaStopped ? " · quota reached, rest are links" : ""}
                   </div>
                 )}

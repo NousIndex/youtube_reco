@@ -22,7 +22,7 @@ import { budgetedTruncate } from "./embeddings.js";
  * @param {Array} tracks
  * @param {{onProgress?: Function, concurrency?: number}} opts
  */
-export async function enrichAll(tracks, { onProgress } = {}) {
+export async function enrichAll(tracks, { onProgress, deadline } = {}) {
   const keys = tracks.map((t) => trackKey(t.artist, t.track));
 
   const { rows: cached } = await sql`
@@ -49,6 +49,7 @@ export async function enrichAll(tracks, { onProgress } = {}) {
         lyricsCached: true,
       });
     } else {
+      if (deadline && Date.now() > deadline) return { partial: true, out };
       let result = { plain: null, instrumental: false, source: "miss" };
       try {
         result = await fetchLyrics({ artist: t.artist, track: t.track });
@@ -90,7 +91,7 @@ export async function enrichAll(tracks, { onProgress } = {}) {
     if (onProgress) onProgress(done, tracks.length, fetched);
   }
 
-  return out;
+  return { partial: false, out };
 }
 
 /**

@@ -207,6 +207,7 @@ export async function generateCandidates(resolved, opts = {}) {
     tracksPerTag = 40,
     maxPerArtist = 4,
     onProgress,
+    deadline,
   } = opts;
 
   /* Exclusion set covers the WHOLE playlist, not just the seeds — otherwise
@@ -249,6 +250,13 @@ export async function generateCandidates(resolved, opts = {}) {
   let done = 0;
 
   for (const seed of seeds) {
+    /* Out of time. Every Last.fm answer so far is cached, so the next tick
+     * replays this loop, hits the cache for what is done, and gets further.
+     * Nothing partial is returned: an incomplete seed pass yields an
+     * incomplete tag profile, which would silently mis-shape the pool. */
+    if (deadline && Date.now() > deadline) {
+      return { partial: true, candidates: [], tagProfile: [], stats: { seedsDone: done, seeds: seeds.length } };
+    }
     let tags = [];
     try {
       tags = await getTagsCached(seed);
@@ -279,6 +287,9 @@ export async function generateCandidates(resolved, opts = {}) {
   let tagDone = 0;
 
   for (const tag of tagProfile) {
+    if (deadline && Date.now() > deadline) {
+      return { partial: true, candidates: [], tagProfile: [], stats: { seedsDone: seeds.length, tagsDone: tagDone, tags: tagProfile.length } };
+    }
     try {
       const tracks = await getTagTracksCached(tag.name, tracksPerTag);
       for (const t of tracks) {
@@ -327,6 +338,7 @@ export async function generateCandidates(resolved, opts = {}) {
   }
 
   return {
+    partial: false,
     candidates,
     tagProfile,
     stats: {

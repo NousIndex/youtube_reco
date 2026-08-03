@@ -17,7 +17,7 @@ const t0 = Date.now();
 const step = (m) => console.error(`  [${((Date.now() - t0) / 1000).toFixed(0)}s] ${m}`);
 
 step(`canonicalising ${items.length} items`);
-const resolved = await canonicalizeAll(items);
+const { out: resolved } = await canonicalizeAll(items);
 
 step("generating candidates");
 const { candidates, tagProfile } = await generateCandidates(resolved);
@@ -37,13 +37,13 @@ const seedsT = await withTags(seeds);
 const candsT = await withTags(candidates);
 
 step("fetching lyrics");
-const seedsE = await enrichAll(seedsT);
-const candsE = await enrichAll(candsT);
+const { out: seedsE } = await enrichAll(seedsT);
+const { out: candsE } = await enrichAll(candsT);
 
 step("embedding");
 const doc = (t) => ({ ...t, document: buildDocument(t) });
-const seedsD = await embedAll(seedsE.map(doc), { onProgress: (n, tt) => n % 100 === 0 && step(`  seeds ${n}/${tt}`) });
-const candsD = await embedAll(candsE.map(doc), { onProgress: (n, tt) => n % 200 === 0 && step(`  cands ${n}/${tt}`) });
+const { out: seedsD } = await embedAll(seedsE.map(doc), { onProgress: (n, tt) => n % 100 === 0 && step(`  seeds ${n}/${tt}`) });
+const { out: candsD } = await embedAll(candsE.map(doc), { onProgress: (n, tt) => n % 200 === 0 && step(`  cands ${n}/${tt}`) });
 
 step("ranking");
 const { results, seedProfile, quotas, stats } = rankCandidates(seedsD, candsD, { limit });

@@ -11,13 +11,13 @@ import { languageProfile } from "../src/lib/language.js";
 const items = JSON.parse(readFileSync(process.argv[2], "utf8"));
 const nCand = Number(process.argv[3] ?? 150);
 
-const resolved = await canonicalizeAll(items);
+const { out: resolved } = await canonicalizeAll(items);
 const { candidates } = await generateCandidates(resolved);
 const seeds = selectSeeds(resolved, { max: 120 });
 
 const report = async (label, list) => {
   const t0 = Date.now();
-  const enriched = await enrichAll(list, {
+  const { out: enriched } = await enrichAll(list, {
     onProgress: (n, total) => { if (n % 50 === 0 || n === total) console.error(`  ${label} ${n}/${total}`); },
   });
   const withLyrics = enriched.filter((e) => e.lyrics);

@@ -163,7 +163,7 @@ async function embedBatch(texts) {
  *
  * @param {Array<{artist,track,mbid,document}>} tracks
  */
-export async function embedAll(tracks, { onProgress } = {}) {
+export async function embedAll(tracks, { onProgress, deadline } = {}) {
   const keys = tracks.map((t) => trackKey(t.artist, t.track));
 
   const { rows: cached } = await sql`
@@ -194,6 +194,9 @@ export async function embedAll(tracks, { onProgress } = {}) {
 
   let done = 0;
   for (let b = 0; b < todo.length; b += BATCH) {
+    /* Checked between batches, never inside one: a batch already sent must be
+     * written to the cache or its tokens are paid for and thrown away. */
+    if (deadline && Date.now() > deadline) return { partial: true, out };
     const slice = todo.slice(b, b + BATCH);
     const vectors = await embedBatch(slice.map((s) => s.doc));
 
@@ -218,5 +221,5 @@ export async function embedAll(tracks, { onProgress } = {}) {
     if (onProgress) onProgress(done, todo.length);
   }
 
-  return out;
+  return { partial: false, out };
 }

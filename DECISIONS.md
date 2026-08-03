@@ -380,20 +380,35 @@ blacklist the track for every future user. Only searches that actually ran get
 a row — including genuine "found nothing" misses, which are real answers worth
 the 100 units never being spent again.
 
-## Known gap: this is still a request, not a job
+## Playlist runs are resumable jobs, driven by the client's polling
 
-BUILD_BRIEF is explicit that a playlist run "must be a **job**, not a request".
-It is not yet. `/api/recommend` runs the whole pipeline inline.
+BUILD_BRIEF requires a job, not a request, and the reason showed up in use: a
+cold playlist takes 300-560s against a 300s function ceiling, the request died
+mid-flight, and the browser got an HTML error page. `res.json()` then threw
+`Unexpected token 'A', "An error o"...`, which buried the real failure behind a
+parser complaint.
 
-That works for warm caches — a repeat playlist returns in ~6 seconds, measured
-— but a cold run takes 300-560s (316s for 593 tracks, 563s for 121) against
-Vercel's 300s ceiling, so a first-ever playlist WILL time out.
+The architecture exploits something already true — **every stage caches its
+output to Postgres**. So a job stores no intermediate state. Each tick
+re-derives what is cached (a few fast queries), spends a bounded slice of wall
+clock on what is not, and returns. The next tick replays the same code, hits
+the cache for finished work, and gets further.
 
-Recorded rather than hidden: the route reports a clear error instead of a
-mysterious timeout, and the fix is the architecture the brief already
-specifies — kick off, write progress rows, stream status, render as results
-land. Every stage is already cached in Postgres, which is most of what a job
-needs; what is missing is the job table, the worker and the polling endpoint.
+Consequences worth keeping:
+
+- Every stage is idempotent, so the job is crash-safe: losing a tick costs one
+  tick, never the run.
+- There is no worker and no queue. **The client's poll IS the worker**, which
+  is what makes this work on Hobby, where background execution does not exist.
+- `jobs.items` is the single exception to "no payload": playlist items are the
+  only thing with no cache of its own and a real quota cost, so refetching them
+  every tick would burn units for nothing.
+
+Client-side, `safeJson()` reads the body as text before parsing, so a non-JSON
+response reports what the server actually said instead of a parser error.
+
+`/api/recommend` was deleted rather than kept alongside. Two copies of the same
+pipeline diverge; the job route is the only path now.
 
 ## Deduplicate lyric lines before embedding
 

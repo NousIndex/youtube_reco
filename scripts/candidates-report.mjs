@@ -8,7 +8,7 @@ import { canonicalizeAll } from "../src/lib/canonicalize.js";
 import { generateCandidates } from "../src/lib/candidates.js";
 
 const items = JSON.parse(readFileSync(process.argv[2], "utf8"));
-const resolved = await canonicalizeAll(items);
+const { out: resolved } = await canonicalizeAll(items);
 
 const t0 = Date.now();
 const { candidates, tagProfile, stats } = await generateCandidates(resolved, {

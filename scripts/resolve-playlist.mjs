@@ -9,7 +9,7 @@ import { canonicalizeAll } from "../src/lib/canonicalize.js";
 const items = JSON.parse(readFileSync(process.argv[2], "utf8"));
 const t0 = Date.now();
 
-const out = await canonicalizeAll(items, {
+const { out } = await canonicalizeAll(items, {
   onProgress: (n, total) => {
     if (n % 50 === 0 || n === total) console.error(`  ${n}/${total}`);
   },

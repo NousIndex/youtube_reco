@@ -210,7 +210,7 @@ function weaker(a, b) {
  * Last.fm client serialises anyway, and a playlist run is a background job
  * where politeness costs nothing.
  */
-export async function canonicalizeAll(items, { onProgress } = {}) {
+export async function canonicalizeAll(items, { onProgress, deadline } = {}) {
   const keys = items.map((i) => rawKey(i.title, i.channel));
   const { rows: cachedRows } = await sql`
     SELECT raw_key, artist, track, mbid, confidence, matched_via, guess_artist, guess_track
@@ -227,11 +227,14 @@ export async function canonicalizeAll(items, { onProgress } = {}) {
     if (hit) {
       out.push({ ...hit, cached: true, videoId: item.videoId, raw: item.title });
     } else {
+      /* Out of time: stop cleanly. Everything resolved so far is already
+       * cached, so the next tick picks up here rather than redoing it. */
+      if (deadline && Date.now() > deadline) return { partial: true, out };
       out.push(await canonicalize(item));
     }
     done += 1;
     if (onProgress) onProgress(done, items.length);
   }
 
-  return out;
+  return { partial: false, out };
 }
