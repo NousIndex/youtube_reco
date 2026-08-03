@@ -85,7 +85,7 @@ export default function Recommender({ initialQuota, quotaLimit }) {
               letterSpacing: "-0.01em",
             }}
           >
-            Playlist vibe recommender
+            Song Discovery
           </h1>
           <p style={{ color: "var(--muted)", fontSize: 14, margin: "0 0 26px" }}>
             Matched on lyrics, mood and texture.

@@ -26,9 +26,16 @@ function connect() {
 
   const url = process.env.DATABASE_URL;
   if (!url) {
+    /* Deliberately names both environments. The original message only
+     * mentioned .env.local, which is useless advice when the failure is a
+     * deployment with no environment variables configured — the file is not
+     * even uploaded there. */
     throw new Error(
-      "DATABASE_URL is not set. Copy .env.example to .env.local and add your " +
-        "Neon pooled connection string."
+      "DATABASE_URL is not set. Locally: check .env.local exists in the " +
+        "project root and that the server was started from there " +
+        "(Next.js loads it automatically; standalone scripts need " +
+        "--env-file=.env.local). Deployed: set DATABASE_URL in the hosting " +
+        "provider's environment variables — .env.local is never uploaded."
     );
   }
 

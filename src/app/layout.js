@@ -1,5 +1,5 @@
 export const metadata = {
-  title: "Playlist vibe recommender",
+  title: "Song Discovery",
   description: "Paste a YouTube playlist, get songs that match its vibe.",
 };
 
