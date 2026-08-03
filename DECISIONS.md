@@ -451,3 +451,33 @@ after this re-embeds everything once.
   produce.
 - **Fewer seeds** (120 -> 80) saves ~5% overall, since seeds are only 15% of
   documents. Not worth the centroid stability risk for that.
+
+## Never read a cache one row at a time inside a loop
+
+The bug that made a deployed job spin for hours at "95/120", drifting up and
+back down.
+
+`generateCandidates` read each seed's cached Last.fm data with two separate
+queries — 240 sequential round trips for 120 seeds. Locally that is ~12s and
+fits in a tick. Deployed, with the function in a US region and Neon in
+`ap-southeast-1`, the same 240 trips cost ~48s: **more than the entire tick
+budget, spent re-reading cache before any work happened.** Every tick burned
+out at the same point, saved the seed index it reached, and started over. The
+job could never finish, and the number wobbled with network jitter.
+
+The enrich stage was worse — one query per track across ~875 seeds and
+candidates.
+
+Fix: `loadTrackCache()` fetches every row in ONE query and the loops consult
+that map. The seed stage went from ~24-48s to **163ms**. Always preload before
+looping; a per-item read inside a loop is a latency multiplier that only shows
+up when the database is far away.
+
+Second fix, separate: the progress number was `seedsDone` from the current
+tick — throughput, not completion — which is why it went backwards. Progress
+is now the furthest point reached, so it is monotonic.
+
+`vercel.json` pins functions to `sin1` to sit beside the database, and
+`maxDuration` to 60 because Hobby caps there — the earlier `300` was silently
+unenforceable. Tick budget dropped 45s -> 25s to leave room under that ceiling
+for request overhead and the final save.

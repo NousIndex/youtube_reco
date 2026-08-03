@@ -41,18 +41,70 @@ export function dedupKey(artist, track) {
  * Cached Last.fm reads
  * ------------------------------------------------------------------ */
 
+/**
+ * Load every cached Last.fm row for a set of tracks in ONE query.
+ *
+ * This exists because the per-track helpers below are a latency trap. Reading
+ * 120 seeds cost 240 sequential round trips; that is ~12s against a database
+ * in the same region and ~48s against one across an ocean, which is more than
+ * a whole tick's budget spent re-reading cache before any work happens. A job
+ * in that state can never finish — it burns its budget, saves the index it
+ * reached, and starts over.
+ *
+ * One query instead. Always preload before looping.
+ */
+export async function loadTrackCache(tracks) {
+  const keys = tracks.map((t) => trackKey(t.artist, t.track));
+  if (!keys.length) return new Map();
+  const { rows } = await sql`
+    SELECT track_key, tags, similar_tracks, tags_at, similar_at
+    FROM lastfm_tracks WHERE track_key = ANY(${keys})
+  `;
+  return new Map(rows.map((r) => [r.track_key, r]));
+}
+
+/** Tags for many tracks, one query plus network only for genuine misses. */
+export async function getTagsBulk(tracks, { deadline } = {}) {
+  const pre = await loadTrackCache(tracks);
+  const out = [];
+  for (const t of tracks) {
+    const hit = pre.get(trackKey(t.artist, t.track));
+    if (hit && hit.tags_at) {
+      out.push({ ...t, tags: hit.tags ?? [] });
+      continue;
+    }
+    /* Out of time. Everything fetched so far is already written to
+     * lastfm_tracks, so the next tick preloads it and starts further along —
+     * partial work is never lost, only the in-memory list. */
+    if (deadline && Date.now() > deadline) return { partial: true, out, done: out.length };
+    let tags = [];
+    try {
+      tags = await getTagsCached(t);
+    } catch {
+      /* a tagless track is still usable */
+    }
+    out.push({ ...t, tags });
+  }
+  return { partial: false, out, done: out.length };
+}
+
 /** Cached tag lookup, exported so enrichment can tag candidates too — the
  * embedding document is lyrics PLUS tags for every track, not just seeds. */
 export async function getTags(seed) {
   return getTagsCached(seed);
 }
 
-async function getTagsCached(seed) {
+async function getTagsCached(seed, pre) {
   const key = trackKey(seed.artist, seed.track);
-  const { rows } = await sql`
-    SELECT tags FROM lastfm_tracks WHERE track_key = ${key} AND tags_at IS NOT NULL
-  `;
-  if (rows.length) return rows[0].tags ?? [];
+  if (pre) {
+    const hit = pre.get(key);
+    if (hit && hit.tags_at) return hit.tags ?? [];
+  } else {
+    const { rows } = await sql`
+      SELECT tags FROM lastfm_tracks WHERE track_key = ${key} AND tags_at IS NOT NULL
+    `;
+    if (rows.length) return rows[0].tags ?? [];
+  }
 
   const tags = await trackGetTopTags({
     artist: seed.artist,
@@ -70,12 +122,17 @@ async function getTagsCached(seed) {
   return tags;
 }
 
-async function getSimilarCached(seed, limit) {
+async function getSimilarCached(seed, limit, pre) {
   const key = trackKey(seed.artist, seed.track);
-  const { rows } = await sql`
-    SELECT similar_tracks FROM lastfm_tracks WHERE track_key = ${key} AND similar_at IS NOT NULL
-  `;
-  if (rows.length) return (rows[0].similar_tracks ?? []).slice(0, limit);
+  if (pre) {
+    const hit = pre.get(key);
+    if (hit && hit.similar_at) return (hit.similar_tracks ?? []).slice(0, limit);
+  } else {
+    const { rows } = await sql`
+      SELECT similar_tracks FROM lastfm_tracks WHERE track_key = ${key} AND similar_at IS NOT NULL
+    `;
+    if (rows.length) return (rows[0].similar_tracks ?? []).slice(0, limit);
+  }
 
   const similar = await trackGetSimilar({
     artist: seed.artist,
@@ -222,6 +279,10 @@ export async function generateCandidates(resolved, opts = {}) {
   }
 
   const seeds = selectSeeds(resolved, { max: maxSeeds });
+
+  /* One query for every seed’s cached Last.fm data. See loadTrackCache. */
+  const pre = await loadTrackCache(seeds);
+
   const pool = new Map();
 
   const add = (artist, name, mbid, provenance) => {
@@ -259,14 +320,14 @@ export async function generateCandidates(resolved, opts = {}) {
     }
     let tags = [];
     try {
-      tags = await getTagsCached(seed);
+      tags = await getTagsCached(seed, pre);
     } catch {
       /* one seed's tags failing must not abandon the run */
     }
     seedTags.push(tags);
 
     try {
-      const similar = await getSimilarCached(seed, similarPerSeed);
+      const similar = await getSimilarCached(seed, similarPerSeed, pre);
       for (const s of similar) {
         add(s.artist, s.name, s.mbid, {
           via: "similar",

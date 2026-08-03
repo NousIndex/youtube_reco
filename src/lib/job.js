@@ -20,15 +20,19 @@ import { randomUUID } from "node:crypto";
 import { sql } from "./db.js";
 import { fetchPlaylistItems, getQuotaUsed, DAILY_LIMIT } from "./youtube-server.js";
 import { canonicalizeAll } from "./canonicalize.js";
-import { generateCandidates, selectSeeds, getTags } from "./candidates.js";
+import { generateCandidates, selectSeeds, getTagsBulk } from "./candidates.js";
 import { enrichAll, buildDocument } from "./enrich.js";
 import { embedAll } from "./embeddings.js";
 import { rankCandidates } from "./rank.js";
 import { resolveVideos } from "./resolve-video.js";
 
-/* Wall clock a single tick may spend. Comfortably inside Vercel's 300s
- * ceiling with room for the request overhead around it. */
-const TICK_BUDGET_MS = 45_000;
+/* Wall clock a single tick may spend.
+ *
+ * 25s, not 45s: Vercel Hobby caps a function at 60s, and the budget has to
+ * leave room for the request overhead around it plus the final save. A tick
+ * that gets killed mid-flight loses its progress row (though never its cached
+ * work), so the budget must be comfortably under the ceiling, not near it. */
+const TICK_BUDGET_MS = Number(process.env.TICK_BUDGET_MS ?? 25_000);
 
 export const STAGES = [
   "ingest",
@@ -128,10 +132,15 @@ export async function tick(id, budgetMs = TICK_BUDGET_MS) {
     /* ---- candidates ---------------------------------------------------- */
     const gen = await generateCandidates(resolved, { deadline });
     if (gen.partial) {
+      /* seedsDone counts what THIS tick walked, not cumulative completion —
+       * reporting it directly made the bar wobble backwards (99 -> 98) as
+       * network latency varied between ticks. Report the furthest point
+       * reached instead, so progress is monotonic and honest. */
+      const reached = Math.max(job.done_n ?? 0, gen.stats.seedsDone ?? 0);
       await save(id, {
         stage: "candidates",
-        done_n: gen.stats.seedsDone ?? 0,
-        total_n: gen.stats.seeds ?? 0,
+        done_n: reached,
+        total_n: gen.stats.seeds ?? gen.stats.tags ?? job.total_n ?? 0,
       });
       return publicState(await getJob(id));
     }
@@ -139,46 +148,31 @@ export async function tick(id, budgetMs = TICK_BUDGET_MS) {
     const seeds = selectSeeds(resolved, { max: 120 });
 
     /* ---- enrich (tags + lyrics) ---------------------------------------- */
-    const withTags = async (list) => {
-      const out = [];
-      for (const t of list) {
-        if (Date.now() > deadline) return null;
-        let tags = [];
-        try {
-          tags = await getTags(t);
-        } catch {
-          /* a tagless track is still usable */
-        }
-        out.push({ ...t, tags });
-      }
-      return out;
-    };
-
-    const seedsT = await withTags(seeds);
-    if (!seedsT) {
-      await save(id, { stage: "enrich", done_n: 0, total_n: seeds.length + candidates.length });
+    /* Bulk, not per-track. One query for the whole list instead of one per
+     * item: at ~800 seeds plus candidates, per-track reads were ~800 round
+     * trips, which alone exceeds a tick against a distant database. */
+    const total = seeds.length + candidates.length;
+    const seedsT = await getTagsBulk(seeds, { deadline });
+    if (seedsT.partial) {
+      await save(id, { stage: "enrich", done_n: seedsT.done, total_n: total });
       return publicState(await getJob(id));
     }
-    const candsT = await withTags(candidates);
-    if (!candsT) {
-      await save(id, {
-        stage: "enrich",
-        done_n: seeds.length,
-        total_n: seeds.length + candidates.length,
-      });
+    const candsT = await getTagsBulk(candidates, { deadline });
+    if (candsT.partial) {
+      await save(id, { stage: "enrich", done_n: seeds.length + candsT.done, total_n: total });
       return publicState(await getJob(id));
     }
 
-    const seedsE = await enrichAll(seedsT, { deadline });
+    const seedsE = await enrichAll(seedsT.out, { deadline });
     if (seedsE.partial) {
       await save(id, {
         stage: "enrich",
         done_n: seedsE.out.length,
-        total_n: seeds.length + candidates.length,
+        total_n: total,
       });
       return publicState(await getJob(id));
     }
-    const candsE = await enrichAll(candsT, { deadline });
+    const candsE = await enrichAll(candsT.out, { deadline });
     if (candsE.partial) {
       await save(id, {
         stage: "enrich",
