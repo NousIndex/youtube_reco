@@ -394,3 +394,45 @@ mysterious timeout, and the fix is the architecture the brief already
 specifies — kick off, write progress rows, stream status, render as results
 land. Every stage is already cached in Postgres, which is most of what a job
 needs; what is missing is the job table, the worker and the polling endpoint.
+
+## Deduplicate lyric lines before embedding
+
+Songs repeat. A chorus appears three or four times and the embedding sees it
+every time. Measured across 1,447 real lyric bodies, collapsing repeated lines
+removes **32% of tokens** while leaving every distinct line intact:
+
+| language | before | after | saved |
+|---|---|---|---|
+| English | 526 | 338 | 36% |
+| Mandarin | 433 | 256 | 41% |
+| Japanese | 593 | 469 | 21% |
+| latin | 393 | 278 | 29% |
+
+Japanese saves least because J-pop repeats less than Western pop.
+
+The argument for it is not only cost. Repetition **skews the vector**: a hook
+seen four times drowns out the verses, so two songs with similar choruses look
+more alike than they are. Truncation also runs after deduplication now, so the
+token budget buys distinct content instead of spending itself on a fourth
+chorus.
+
+Honest limit on the claim: re-ranking the English playlist afterwards kept 6 of
+the previous top 12. The list genuinely changed — every vector changed — and
+the new entries are equally plausible for the playlist, but **this was not
+demonstrated to improve quality**, only to cost less while preserving all
+distinct content. Changing the document changes its hash, so the first run
+after this re-embeds everything once.
+
+## Cost levers not taken
+
+- **Gemini batch API is 50% cheaper** ($0.075/MTok against $0.15). It is
+  asynchronous, so it only fits once the job architecture the brief already
+  requires exists. Worth doing at the same time as that, not before.
+- **Embedding only the top N candidates** by Last.fm provenance score would cut
+  the dominant cost by ~40%, since 663 candidates are embedded to show 24. Not
+  taken: it decides what is good using the co-listening score, which is exactly
+  the judgement the embedding exists to replace. A candidate Last.fm ranks low
+  and the vector space ranks high is the most valuable result the app can
+  produce.
+- **Fewer seeds** (120 -> 80) saves ~5% overall, since seeds are only 15% of
+  documents. Not worth the centroid stability risk for that.
