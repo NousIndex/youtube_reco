@@ -500,7 +500,18 @@ new videos. It wraps rather than running dry.
 
 Video ids are deliberately not stored in `playlist_results`. Resolving costs
 100 quota units each, so only the visible window is ever resolved, and those
-live in `video_resolutions` where every user shares them.
+live in `video_resolutions` where every user shares them. That, and not layout,
+is why a page is 24 songs rather than all 100: rendering the full ranking cold
+would spend the site's entire daily quota on one visitor.
+
+**The window moves both ways.** The first version only advanced, which made
+"discover more" a one-way door — a song you liked on the previous page was
+unreachable without starting over. Paging back is the cheapest operation in the
+app: the ranking is cached and those videos are already in `video_resolutions`,
+so a page revisited costs zero quota and returns in one tick. The controls now
+read as pagination (`← back` / `discover more →`, with a page counter) because
+that is what they always were. The last page offers a wrap back to the top
+rather than a dead end.
 
 "Start over" (`refresh: true`) is the only path that recomputes, and the only
 way to pick up songs added to the playlist since it was last run.
